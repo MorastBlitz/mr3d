@@ -13,6 +13,9 @@
 //! A body can be moved either by dragging its gizmo or by typing into the
 //! inspector; both paths write to the same document and produce one undo step.
 
+// A finished Windows program opens without a console window behind it.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
