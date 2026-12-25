@@ -186,7 +186,10 @@ fn fit(moving: &Face, fixed: &Face) -> Option<(f64, DMat4)> {
     for axis in [fixed.edge, across] {
         let (low, high) = turned.span(axis);
         let (fixed_low, fixed_high) = fixed.span(axis);
-        if low - fixed_high > DISTANCE || fixed_low - high > DISTANCE {
+        // The faces must really be opposite each other. Being merely near is
+        // not enough: the top of a thin plate is within reach of the underside
+        // of the plate beside it.
+        if low >= fixed_high || fixed_low >= high {
             return None;
         }
         let nearest = [
@@ -306,6 +309,20 @@ mod tests {
         let centre = snapped(at(1.0, -2.0, 11.0), DMat4::IDENTITY).expect("snaps");
         assert!(
             (centre - DVec3::new(0.0, 0.0, 10.0)).length() < 1e-9,
+            "{centre}"
+        );
+    }
+
+    #[test]
+    fn a_thin_plate_beside_another_does_not_jump_underneath() {
+        let plate = cube(DVec3::new(10.0, 10.0, 2.0));
+        let moving = at(12.5, 0.0, 0.0);
+        let adjust = snap(&faces(&plate, moving), &faces(&plate, DMat4::IDENTITY))
+            .expect("snaps to the side");
+
+        let centre = (adjust * moving).transform_point3(DVec3::ZERO);
+        assert!(
+            (centre - DVec3::new(10.0, 0.0, 0.0)).length() < 1e-9,
             "{centre}"
         );
     }

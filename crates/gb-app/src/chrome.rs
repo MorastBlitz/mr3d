@@ -158,6 +158,8 @@ impl SolidBuilder {
                     (Icon::Sphere, Primitive::Sphere),
                     (Icon::Wedge, Primitive::Wedge),
                     (Icon::Ring, Primitive::Torus),
+                    (Icon::Hexagon, Primitive::Hexagon),
+                    (Icon::Tetrahedron, Primitive::Tetrahedron),
                 ] {
                     let label = primitive.label();
                     if tool(ui, icon, label, label, true, false).clicked() {
@@ -167,6 +169,16 @@ impl SolidBuilder {
             }
             Tab::Object => {
                 let any = selected > 0;
+                if tool(ui, Icon::Copy, "Kopieren", "Kopieren", any, false).clicked() {
+                    self.copy_selected(ui.ctx());
+                }
+                if tool(ui, Icon::Cut, "Ausschneiden", "Ausschneiden", any, false).clicked() {
+                    self.cut_selected(ui.ctx());
+                }
+                let filled = !self.clipboard.is_empty();
+                if tool(ui, Icon::Paste, "Einfügen", "Einfügen", filled, false).clicked() {
+                    self.paste_clipboard();
+                }
                 if tool(
                     ui,
                     Icon::Duplicate,
@@ -182,9 +194,28 @@ impl SolidBuilder {
                 if tool(ui, Icon::Delete, "Löschen", "Löschen", any, false).clicked() {
                     self.delete_selected();
                 }
+                ui.separator();
+                let several = selected > 1;
+                if tool(ui, Icon::Group, "Gruppieren", "Gruppieren", several, false).clicked() {
+                    self.group_selected();
+                }
+                let grouped = self
+                    .document
+                    .selected_bodies()
+                    .iter()
+                    .any(|body| body.group.is_some());
+                let name = "Gruppierung aufheben";
+                if tool(ui, Icon::Ungroup, "Auflösen", name, grouped, false).clicked() {
+                    self.ungroup_selected();
+                }
+                ui.separator();
                 let bodies = !self.document.is_empty();
                 if tool(ui, Icon::Repair, "Reparieren", "Reparieren", bodies, false).clicked() {
                     self.repair_selected();
+                }
+                let name = "Einrasten beim Verschieben";
+                if tool(ui, Icon::Snap, "Einrasten", name, true, self.snapping).clicked() {
+                    self.snapping = !self.snapping;
                 }
             }
             Tab::Edit => {
@@ -225,6 +256,22 @@ impl SolidBuilder {
     pub(super) fn object_list(&mut self, ui: &mut Ui) {
         ui.add_space(4.0);
         ui.label(RichText::new("Objekte").text_style(TextStyle::Heading));
+        ui.horizontal_wrapped(|ui| {
+            if ui.small_button("Alle").clicked() {
+                self.document.select_all();
+                self.instances_dirty = true;
+            }
+            if ui.small_button("Keine").clicked() {
+                self.document.clear_selection();
+                self.instances_dirty = true;
+            }
+            if ui.small_button("Umkehren").clicked() {
+                self.document.invert_selection();
+                self.instances_dirty = true;
+            }
+            ui.toggle_value(&mut self.multi_select, "Mehrfach")
+                .on_hover_text("Klicks sammeln Objekte, ohne Umschalt zu halten");
+        });
         ui.add_space(2.0);
 
         let shift = ui.input(|input| input.modifiers.shift);
@@ -233,7 +280,13 @@ impl SolidBuilder {
             ui.with_layout(Layout::top_down_justified(Align::Min), |ui| {
                 for body in self.document.bodies() {
                     let selected = self.document.is_selected(body.id);
-                    if ui.selectable_label(selected, &body.name).clicked() {
+                    // Members of a group are marked in the list.
+                    let name = if body.group.is_some() {
+                        format!("{}  (Gruppe)", body.name)
+                    } else {
+                        body.name.clone()
+                    };
+                    if ui.selectable_label(selected, name).clicked() {
                         clicked = Some(body.id);
                     }
                 }

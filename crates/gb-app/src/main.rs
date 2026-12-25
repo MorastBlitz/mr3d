@@ -42,9 +42,9 @@ const COPY_OFFSET_MM: f64 = 10.0;
 mod strings {
     pub const TITLE: &str = "Solid Builder";
     #[cfg(target_os = "macos")]
-    pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · ⌫ löschen · ⌘D duplizieren";
+    pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · ⌥: ohne Einrasten ziehen · ⌫ löschen · ⌘D duplizieren · ⌘C, X, V · ⌘A alles wählen";
     #[cfg(not(target_os = "macos"))]
-    pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · Entf löschen · Strg+D duplizieren";
+    pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · Alt: ohne Einrasten ziehen · Entf löschen · Strg+D duplizieren · Strg+C, X, V · Strg+A alles wählen";
 }
 
 /// Which primitive a toolbar button adds.
@@ -57,6 +57,8 @@ enum Primitive {
     Torus,
     Pyramid,
     Wedge,
+    Hexagon,
+    Tetrahedron,
 }
 
 impl Primitive {
@@ -69,6 +71,8 @@ impl Primitive {
             Self::Torus => "Ring",
             Self::Pyramid => "Pyramide",
             Self::Wedge => "Keil",
+            Self::Hexagon => "Sechseck",
+            Self::Tetrahedron => "Tetraeder",
         }
     }
 }
@@ -127,6 +131,7 @@ struct SolidBuilder {
     snapping: bool,
     /// Typed scaling keeps the proportions.
     lock_aspect: bool,
+    clipboard: Vec<Body>,
     /// The project file "save" writes to, once there is one.
     project: Option<PathBuf>,
     /// The state on disk, or the start state; anything else is unsaved.
@@ -170,6 +175,7 @@ impl SolidBuilder {
             drag: None,
             snapping: true,
             lock_aspect: true,
+            clipboard: Vec::new(),
             project: None,
             saved: Document::new().snapshot(),
             title: String::new(),
@@ -204,6 +210,8 @@ impl SolidBuilder {
             Primitive::Torus => gb_kernel::torus(24.0, 8.0, 96, 48),
             Primitive::Pyramid => gb_kernel::pyramid(40.0, 45.0),
             Primitive::Wedge => gb_kernel::wedge(DVec3::new(40.0, 30.0, 25.0)),
+            Primitive::Hexagon => gb_kernel::hexagon(20.0, 40.0),
+            Primitive::Tetrahedron => gb_kernel::tetrahedron(45.0),
         };
 
         self.document
@@ -521,34 +529,75 @@ impl SolidBuilder {
         self.document.bodies().get(index).map(|body| body.id)
     }
 
-    /// Copies the selection, offset so the copy is visible.
-    fn duplicate_selected(&mut self) {
-        let selection = self.document.selection().to_vec();
-        if selection.is_empty() {
-            self.status = "Nichts ausgewählt".to_owned();
-            return;
-        }
-
-        self.document.edit("Duplizieren", |document| {
-            let mut copies = Vec::with_capacity(selection.len());
-            for id in &selection {
-                let Some(source) = document.get(*id) else {
-                    continue;
-                };
-                let mut copy = source.clone();
-                copy.id = EntityId::next();
-                copy.name = format!("{} Kopie", source.name);
-                let mut placement = copy.placement();
-                placement.translation += DVec3::X * COPY_OFFSET_MM;
-                copy.set_placement(placement);
-                copies.push(document.add(copy));
+    /// Inserts copies of `bodies`, offset so they are visible, as one step.
+    fn insert_copies(&mut self, step: &str, bodies: &[Body]) {
+        self.document.edit(step, |document| {
+            for id in document.paste(bodies) {
+                if let Some(body) = document.get_mut(id) {
+                    body.transform =
+                        DMat4::from_translation(DVec3::X * COPY_OFFSET_MM) * body.transform;
+                }
             }
-            document.set_selection(copies);
         });
-
         self.meshes_dirty = true;
         self.instances_dirty = true;
-        self.status = format!("{} Körper dupliziert", selection.len());
+        self.status = format!("{step}: {} Objekt(e)", bodies.len());
+    }
+
+    fn selected_copies(&self) -> Vec<Body> {
+        self.document
+            .selected_bodies()
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    fn duplicate_selected(&mut self) {
+        let bodies = self.selected_copies();
+        if !bodies.is_empty() {
+            self.insert_copies("Duplizieren", &bodies);
+        }
+    }
+
+    fn copy_selected(&mut self, context: &egui::Context) {
+        let bodies = self.selected_copies();
+        if bodies.is_empty() {
+            return;
+        }
+        // The system only reports "paste" when its clipboard holds something.
+        context.copy_text(format!("Solid Builder: {} Objekt(e)", bodies.len()));
+        self.status = format!("Kopiert: {} Objekt(e)", bodies.len());
+        self.clipboard = bodies;
+    }
+
+    fn cut_selected(&mut self, context: &egui::Context) {
+        if self.document.selection().is_empty() {
+            return;
+        }
+        self.copy_selected(context);
+        self.delete_selected();
+    }
+
+    fn paste_clipboard(&mut self) {
+        if !self.clipboard.is_empty() {
+            let bodies = self.clipboard.clone();
+            self.insert_copies("Einfügen", &bodies);
+            // A second paste lands beside the first one, not inside it.
+            self.clipboard = self.selected_copies();
+        }
+    }
+
+    fn group_selected(&mut self) {
+        self.document
+            .edit("Gruppieren", |document| document.group_selection());
+        self.status = "Gruppiert".to_owned();
+    }
+
+    fn ungroup_selected(&mut self) {
+        self.document.edit("Gruppierung aufheben", |document| {
+            document.ungroup_selection()
+        });
+        self.status = "Gruppierung aufgehoben".to_owned();
     }
 }
 
@@ -582,6 +631,23 @@ impl eframe::App for SolidBuilder {
         }
         if context.input_mut(|input| input.consume_key(command, egui::Key::O)) {
             self.open_dialog();
+        }
+
+        // The system turns Ctrl/Cmd+C, X and V into these events. A text field
+        // in use keeps them for itself, as it does with Ctrl/Cmd+A.
+        if !context.egui_wants_keyboard_input() {
+            for event in context.input(|input| input.events.clone()) {
+                match event {
+                    egui::Event::Copy => self.copy_selected(&context),
+                    egui::Event::Cut => self.cut_selected(&context),
+                    egui::Event::Paste(_) => self.paste_clipboard(),
+                    _ => {}
+                }
+            }
+            if context.input_mut(|input| input.consume_key(command, egui::Key::A)) {
+                self.document.select_all();
+                self.instances_dirty = true;
+            }
         }
 
         if redo_pressed {
