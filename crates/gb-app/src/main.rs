@@ -232,10 +232,8 @@ impl SolidBuilder {
         let block = app
             .document
             .add(Body::new("Würfel", gb_kernel::cube(DVec3::splat(40.0))));
-        app.document.add(
-            Body::new("Zylinder", gb_kernel::cylinder(7.0, 60.0, 96))
-                .with_color([0.86, 0.58, 0.34]),
-        );
+        app.document
+            .add(Body::new("Zylinder", gb_kernel::cylinder(7.0, 60.0, 96)));
         app.document.select_only(block);
         app.saved = app.document.snapshot();
         app.status = "Bereit. Mit Umschalt-Klick mehrere Körper wählen.".to_owned();
@@ -507,7 +505,7 @@ impl SolidBuilder {
                     // Selection is a colour change on the instance, so picking
                     // it does not touch a single vertex buffer.
                     color: if document.is_selected(body.id) {
-                        [0.95, 0.62, 0.18]
+                        [0.36, 0.62, 0.95]
                     } else {
                         body.color
                     },
