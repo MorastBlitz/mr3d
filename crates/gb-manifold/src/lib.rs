@@ -25,7 +25,7 @@ use std::ffi::c_void;
 use std::fmt;
 use std::ptr::NonNull;
 
-use gb_core::{DVec3, GbError, Mesh, Result};
+use gb_core::{DVec2, DVec3, GbError, Mesh, Result};
 use manifold_csg_sys as sys;
 
 /// A Boolean set operation between two solids.
@@ -133,6 +133,76 @@ impl Solid {
     /// `a ∩ b`.
     pub fn intersection(a: &Solid, b: &Solid) -> Result<Self> {
         Self::boolean(a, b, BooleanOp::Intersection)
+    }
+
+    /// A prism over flat outlines, from `z = 0` to `height`.
+    ///
+    /// Outlines that run the other way round are holes. `inset` shrinks the
+    /// area by that many millimetres; if nothing is left the solid is empty.
+    pub fn extrude(contours: &[Vec<DVec2>], inset: f64, height: f64) -> Result<Self> {
+        let outlines: Vec<Polygon> = contours
+            .iter()
+            .filter(|points| points.len() >= 3)
+            .map(|points| Polygon::new(points))
+            .collect::<Result<_>>()?;
+        if outlines.is_empty() {
+            return Err(GbError::InvalidMesh("nothing to extrude".to_owned()));
+        }
+        let pointers: Vec<*mut sys::ManifoldSimplePolygon> =
+            outlines.iter().map(|outline| outline.0.as_ptr()).collect();
+        let raw = owned(unsafe { sys::manifold_alloc_polygons() }, "polygons")?;
+        let section = owned(unsafe { sys::manifold_alloc_cross_section() }, "section")?;
+        let shrunk = owned(unsafe { sys::manifold_alloc_cross_section() }, "section")?;
+        let flat = owned(unsafe { sys::manifold_alloc_polygons() }, "polygons")?;
+        let handle = RawManifold::alloc()?;
+        // SAFETY: every handle was just allocated or is owned by `outlines`,
+        // and each allocation is deleted exactly once below.
+        unsafe {
+            sys::manifold_polygons(raw.as_ptr(), pointers.as_ptr(), pointers.len());
+            sys::manifold_cross_section_of_polygons(
+                section.as_ptr(),
+                raw.as_ptr(),
+                sys::ManifoldFillRule::NonZero,
+            );
+            sys::manifold_cross_section_offset(
+                shrunk.as_ptr(),
+                section.as_ptr(),
+                -inset,
+                sys::ManifoldJoinType::Miter,
+                2.0,
+                0,
+            );
+            sys::manifold_cross_section_to_polygons(flat.as_ptr(), shrunk.as_ptr());
+            sys::manifold_extrude(handle.ptr(), flat.as_ptr(), height, 0, 0.0, 1.0, 1.0);
+            sys::manifold_delete_polygons(raw.as_ptr());
+            sys::manifold_delete_cross_section(section.as_ptr());
+            sys::manifold_delete_cross_section(shrunk.as_ptr());
+            sys::manifold_delete_polygons(flat.as_ptr());
+        }
+        // An area shrunk to nothing is reported as an invalid construction.
+        if handle.check_status().is_err() && inset > 0.0 {
+            return Self::empty();
+        }
+        handle.check_status()?;
+        Ok(Self { handle })
+    }
+
+    fn empty() -> Result<Self> {
+        let handle = RawManifold::alloc()?;
+        // SAFETY: the handle is live.
+        unsafe { sys::manifold_empty(handle.ptr()) };
+        Ok(Self { handle })
+    }
+
+    /// Splits edges until none is longer than `length`; flat faces stay flat.
+    pub fn refine_to_length(&self, length: f64) -> Result<Self> {
+        let handle = RawManifold::alloc()?;
+        // SAFETY: both handles are live; the source is only read.
+        unsafe {
+            sys::manifold_refine_to_length(handle.ptr(), self.handle.ptr(), length);
+        }
+        handle.check_status()?;
+        Ok(Self { handle })
     }
 
     /// The part on the side of the plane `normal · p = offset` that the
@@ -373,6 +443,42 @@ impl Drop for MeshGl64 {
         // SAFETY: `self.0` came from `manifold_alloc_meshgl64` and is freed
         // exactly once here.
         unsafe { sys::manifold_delete_meshgl64(self.0.as_ptr()) }
+    }
+}
+
+fn owned<T>(pointer: *mut T, what: &str) -> Result<NonNull<T>> {
+    NonNull::new(pointer).ok_or_else(|| alloc_failure(what))
+}
+
+/// Owned `ManifoldSimplePolygon` handle.
+struct Polygon(NonNull<sys::ManifoldSimplePolygon>);
+
+impl Polygon {
+    fn new(points: &[DVec2]) -> Result<Self> {
+        let points: Vec<sys::ManifoldVec2> = points
+            .iter()
+            .map(|point| sys::ManifoldVec2 {
+                x: point.x,
+                y: point.y,
+            })
+            .collect();
+        // SAFETY: the allocation is freed by `Drop`.
+        let handle = owned(
+            unsafe { sys::manifold_alloc_simple_polygon() },
+            "simple polygon",
+        )?;
+        // SAFETY: `points` outlives the call, which copies them.
+        unsafe {
+            sys::manifold_simple_polygon(handle.as_ptr(), points.as_ptr(), points.len());
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for Polygon {
+    fn drop(&mut self) {
+        // SAFETY: allocated by `manifold_alloc_simple_polygon`, freed once.
+        unsafe { sys::manifold_delete_simple_polygon(self.0.as_ptr()) }
     }
 }
 

@@ -109,6 +109,40 @@ impl Surface {
         }
     }
 
+    /// The first hit of a ray: distance along it and the outward normal there.
+    pub(crate) fn raycast(&self, origin: DVec3, direction: DVec3) -> Option<(f64, DVec3)> {
+        let mut best: Option<(f64, DVec3)> = None;
+        let mut pending = vec![0];
+        while let Some(index) = pending.pop() {
+            let Some(node) = self.nodes.get(index) else {
+                continue;
+            };
+            let limit = best.map_or(f64::INFINITY, |(distance, _)| distance);
+            // A box flat along an axis must still be hit.
+            let near = (node.min - 1e-9 - origin) / direction;
+            let far = (node.max + 1e-9 - origin) / direction;
+            let enter = near.min(far).max_element();
+            let leave = near.max(far).min_element();
+            if enter > leave || leave < 0.0 || enter > limit {
+                continue;
+            }
+            match node.children {
+                Some((left, right)) => pending.extend([left, right]),
+                None => {
+                    for triangle in &self.triangles[node.start..node.end] {
+                        if let Some(distance) = hit(origin, direction, triangle)
+                            && distance < best.map_or(f64::INFINITY, |(found, _)| found)
+                        {
+                            let [a, b, c] = *triangle;
+                            best = Some((distance, (b - a).cross(c - a).normalize_or_zero()));
+                        }
+                    }
+                }
+            }
+        }
+        best
+    }
+
     /// Whether `point` is enclosed: a ray from it leaves an odd number of times.
     pub(crate) fn contains(&self, point: DVec3) -> bool {
         let mut crossings = 0;
@@ -129,7 +163,7 @@ impl Surface {
                 None => {
                     crossings += self.triangles[node.start..node.end]
                         .iter()
-                        .filter(|triangle| crosses(point, triangle))
+                        .filter(|triangle| hit(point, RAY, triangle).is_some())
                         .count();
                 }
             }
@@ -138,18 +172,20 @@ impl Surface {
     }
 }
 
-fn crosses(origin: DVec3, [a, b, c]: &[DVec3; 3]) -> bool {
+/// Distance along the ray to the triangle, seen from either side.
+fn hit(origin: DVec3, direction: DVec3, [a, b, c]: &[DVec3; 3]) -> Option<f64> {
     let (ab, ac) = (*b - *a, *c - *a);
-    let p = RAY.cross(ac);
+    let p = direction.cross(ac);
     let determinant = ab.dot(p);
     if determinant.abs() < 1e-12 {
-        return false;
+        return None;
     }
     let from_a = origin - *a;
     let u = from_a.dot(p) / determinant;
     let q = from_a.cross(ab);
-    let v = RAY.dot(q) / determinant;
-    u >= 0.0 && v >= 0.0 && u + v <= 1.0 && ac.dot(q) / determinant > 0.0
+    let v = direction.dot(q) / determinant;
+    let distance = ac.dot(q) / determinant;
+    (u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9 && distance > 0.0).then_some(distance)
 }
 
 /// The point of a triangle closest to `point` (Ericson, Real-Time Collision

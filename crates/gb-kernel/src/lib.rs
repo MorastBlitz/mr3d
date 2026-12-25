@@ -15,10 +15,16 @@
 pub mod csg;
 mod distance;
 pub mod edit;
+pub mod emboss;
+pub mod relief;
+pub mod shapes;
 pub mod primitives;
 pub mod repair;
 
 pub use csg::{Operation, apply, difference, intersection, union};
+pub use emboss::{Emboss, Projection, emboss, emboss_outline, raycast};
+pub use relief::{relief, trace};
+pub use shapes::Shape;
 pub use edit::{combine, extrude_down, hollow, simplify, smooth, split};
 pub use primitives::{cone, cube, cylinder, hexagon, pyramid, sphere, tetrahedron, torus, wedge};
 pub use repair::{boundary_loops, fill_holes, unify_normals};
