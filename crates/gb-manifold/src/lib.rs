@@ -21,6 +21,7 @@
 //!
 //! [manifold3d]: https://github.com/elalish/manifold
 
+use std::ffi::c_void;
 use std::fmt;
 use std::ptr::NonNull;
 
@@ -132,6 +133,94 @@ impl Solid {
     /// `a ∩ b`.
     pub fn intersection(a: &Solid, b: &Solid) -> Result<Self> {
         Self::boolean(a, b, BooleanOp::Intersection)
+    }
+
+    /// The part on the side of the plane `normal · p = offset` that the
+    /// normal points to.
+    pub fn trim_by_plane(&self, normal: DVec3, offset: f64) -> Result<Self> {
+        let handle = RawManifold::alloc()?;
+        // SAFETY: both handles are live; the source is only read.
+        unsafe {
+            sys::manifold_trim_by_plane(
+                handle.ptr(),
+                self.handle.ptr(),
+                normal.x,
+                normal.y,
+                normal.z,
+                offset,
+            );
+        }
+        handle.check_status()?;
+        Ok(Self { handle })
+    }
+
+    /// Removes detail that deviates less than `tolerance` millimetres.
+    pub fn simplify(&self, tolerance: f64) -> Result<Self> {
+        let handle = RawManifold::alloc()?;
+        // SAFETY: as above.
+        unsafe {
+            sys::manifold_simplify(handle.ptr(), self.handle.ptr(), tolerance);
+        }
+        handle.check_status()?;
+        Ok(Self { handle })
+    }
+
+    /// The cross section at height `at`, extruded from `z = 0` up to `height`.
+    pub fn section_prism(&self, at: f64, height: f64) -> Result<Self> {
+        // SAFETY: returns null or a handle freed by `manifold_delete_polygons`.
+        let polygons = NonNull::new(unsafe { sys::manifold_alloc_polygons() })
+            .ok_or_else(|| alloc_failure("manifold_alloc_polygons"))?;
+        let handle = RawManifold::alloc()?;
+        // SAFETY: all handles are live, and the polygons are freed exactly once.
+        unsafe {
+            sys::manifold_slice(polygons.as_ptr(), self.handle.ptr(), at);
+            sys::manifold_extrude(handle.ptr(), polygons.as_ptr(), height, 0, 0.0, 1.0, 1.0);
+            sys::manifold_delete_polygons(polygons.as_ptr());
+        }
+        handle.check_status()?;
+        Ok(Self { handle })
+    }
+
+    /// The solid where `field` is greater than `level`, sampled on a grid of
+    /// `edge` millimetres inside the box from `min` to `max`.
+    pub fn level_set(
+        field: &dyn Fn(DVec3) -> f64,
+        min: DVec3,
+        max: DVec3,
+        edge: f64,
+        level: f64,
+    ) -> Result<Self> {
+        unsafe extern "C" fn sample(x: f64, y: f64, z: f64, context: *mut c_void) -> f64 {
+            // SAFETY: `context` points at the `&dyn Fn` passed below, which
+            // outlives the call.
+            let field = unsafe { &*context.cast::<&dyn Fn(DVec3) -> f64>() };
+            // A panic must not unwind into C++.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| field(DVec3::new(x, y, z))))
+                .unwrap_or(f64::MIN)
+        }
+
+        // SAFETY: returns null or a handle freed by `manifold_delete_box`.
+        let bounds = NonNull::new(unsafe { sys::manifold_alloc_box() })
+            .ok_or_else(|| alloc_failure("manifold_alloc_box"))?;
+        let handle = RawManifold::alloc()?;
+        let mut field: &dyn Fn(DVec3) -> f64 = field;
+        // SAFETY: the sequential variant calls back on this thread only, while
+        // `field` is alive. The box is freed exactly once.
+        unsafe {
+            sys::manifold_box(bounds.as_ptr(), min.x, min.y, min.z, max.x, max.y, max.z);
+            sys::manifold_level_set_seq(
+                handle.ptr(),
+                Some(sample),
+                bounds.as_ptr(),
+                edge,
+                level,
+                edge * 0.05,
+                std::ptr::from_mut(&mut field).cast(),
+            );
+            sys::manifold_delete_box(bounds.as_ptr());
+        }
+        handle.check_status()?;
+        Ok(Self { handle })
     }
 
     /// Exports the solid back into a [`Mesh`].

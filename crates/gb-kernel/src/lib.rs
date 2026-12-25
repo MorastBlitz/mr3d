@@ -13,9 +13,12 @@
 //!   gets caught instead of silently producing an inside-out solid.
 
 pub mod csg;
+mod distance;
+pub mod edit;
 pub mod primitives;
 pub mod repair;
 
 pub use csg::{Operation, apply, difference, intersection, union};
+pub use edit::{combine, extrude_down, hollow, simplify, smooth, split};
 pub use primitives::{cone, cube, cylinder, hexagon, pyramid, sphere, tetrahedron, torus, wedge};
 pub use repair::{boundary_loops, fill_holes, unify_normals};
