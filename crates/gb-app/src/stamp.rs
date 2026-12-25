@@ -7,13 +7,16 @@ use gb_core::{DVec2, DVec3, EntityId, Mesh};
 use gb_doc::Body;
 use gb_io::font::{Font, system_fonts, text_contours};
 use gb_io::picture::{Picture, read_picture};
-use gb_kernel::{Emboss, Projection, Shape};
+use gb_kernel::{Emboss, Face, Projection, Shape, Snapped};
+use gb_view::Camera;
 
 use super::edit::length_field;
 use super::{SolidBuilder, gizmo, style};
 
 /// Pictures are reduced to this many pixels along the longer side.
 const PICTURE_PIXELS: u32 = 256;
+/// How close, on screen, the pattern has to come to a middle line to catch.
+const SNAP_PIXELS: f64 = 12.0;
 /// Side of a shape in the picker, in points.
 const SWATCH: f32 = 30.0;
 
@@ -37,6 +40,10 @@ pub(super) struct Stamp {
     contours: Option<(Contours, Vec<Vec<DVec2>>)>,
     /// The preview lines and what they were computed for.
     preview: Option<(Emboss, Vec<Vec<DVec3>>)>,
+    /// While dragging: where the middle sits relative to the pointer.
+    drag: Option<egui::Vec2>,
+    /// The face the pattern last snapped on, for the guide lines.
+    snapped: Option<(Face, Snapped)>,
 }
 
 /// What the cached outlines were built from.
@@ -47,6 +54,14 @@ struct Contours {
     font: usize,
     bright: bool,
     picture: String,
+}
+
+/// Millimetres that look like `SNAP_PIXELS` at this spot.
+fn reach(camera: &Camera, rect: egui::Rect, at: DVec3, along: DVec3) -> Option<f64> {
+    let from = gizmo::screen_point(camera, rect, at)?;
+    let to = gizmo::screen_point(camera, rect, at + along)?;
+    let pixels = f64::from(from.distance(to));
+    (pixels > 0.1).then(|| SNAP_PIXELS / pixels)
 }
 
 /// A picture waiting to become a plate.
@@ -164,30 +179,86 @@ impl SolidBuilder {
             },
             contours: None,
             preview: None,
+            drag: None,
+            snapped: None,
         });
         self.tool = None;
         self.measure = None;
-        self.status = "Prägen: Ein Klick auf das Objekt setzt die Stelle".to_owned();
+        self.status = "Prägen: Muster mit der Maus auf dem Objekt verschieben".to_owned();
     }
 
-    /// A click in the viewport moves the pattern there.
-    pub(super) fn stamp_click(&mut self, rect: egui::Rect, pointer: egui::Pos2) {
+    /// Puts the pattern under the pointer: a click moves it there, and a
+    /// drag that starts on the body carries it along. Returns whether such a
+    /// drag is under way, so that it does not turn the view as well.
+    pub(super) fn stamp_interaction(
+        &mut self,
+        rect: egui::Rect,
+        response: &egui::Response,
+        free: bool,
+    ) -> bool {
         let Some(stamp) = &mut self.stamp else {
-            return;
+            return false;
         };
         let Some(mesh) = self
             .document
             .get(stamp.target)
             .map(|body| body.world_mesh())
         else {
-            return;
+            return false;
         };
-        if let Some((origin, direction)) = gizmo::ray(&self.camera, rect, pointer)
-            && let Some((anchor, normal)) = gb_kernel::raycast(&mesh, origin, direction)
+        let primary = egui::PointerButton::Primary;
+        let hit = |pointer: egui::Pos2| {
+            let (origin, direction) = gizmo::ray(&self.camera, rect, pointer)?;
+            gb_kernel::raycast(&mesh, origin, direction)
+        };
+
+        if response.drag_started_by(primary)
+            && let Some(start) = response.ctx.input(|input| input.pointer.press_origin())
+            && hit(start).is_some()
         {
-            stamp.how.anchor = anchor;
-            stamp.how.normal = normal;
+            // Grabbed inside the pattern, it keeps its place under the
+            // pointer; grabbed elsewhere, its middle jumps to the pointer.
+            let outline = stamp.preview.as_ref().map(|(_, lines)| {
+                egui::Rect::from_points(
+                    &lines
+                        .iter()
+                        .flatten()
+                        .filter_map(|point| gizmo::screen_point(&self.camera, rect, *point))
+                        .collect::<Vec<_>>(),
+                )
+            });
+            let offset = gizmo::screen_point(&self.camera, rect, stamp.how.anchor)
+                .filter(|_| outline.is_some_and(|area| area.contains(start)))
+                .map_or(egui::Vec2::ZERO, |middle| middle - start);
+            stamp.drag = Some(offset);
         }
+        if response.drag_stopped() {
+            stamp.drag = None;
+            stamp.snapped = None;
+        }
+
+        let offset = if response.dragged_by(primary) {
+            stamp.drag
+        } else {
+            response.clicked().then_some(egui::Vec2::ZERO)
+        };
+        if let Some(offset) = offset
+            && let Some(pointer) = response.interact_pointer_pos()
+            && let Some((point, normal)) = hit(pointer + offset)
+        {
+            stamp.how.normal = normal;
+            stamp.how.anchor = point;
+            stamp.snapped = None;
+            if free
+                && let Some(face) = gb_kernel::flat_face(&mesh, point, normal)
+                && let Some(reach) = reach(&self.camera, rect, point, face.right)
+            {
+                let snapped = face.snap(point, reach);
+                stamp.how.anchor = snapped.point;
+                stamp.snapped = Some((face, snapped));
+            }
+        }
+        stamp.drag.is_some()
     }
 
     /// Builds the outlines of the chosen source when something changed.
@@ -264,6 +335,24 @@ impl SolidBuilder {
             return;
         };
         let painter = ui.painter().with_clip_rect(rect);
+        if let Some((face, snapped)) = &stamp.snapped {
+            for (on, direction, half) in [
+                (snapped.upright, face.up, face.half.y),
+                (snapped.level, face.right, face.half.x),
+            ] {
+                let ends = [-half, half].map(|step| {
+                    gizmo::screen_point(&self.camera, rect, face.middle + direction * step)
+                });
+                if on && let [Some(from), Some(to)] = ends {
+                    painter.add(egui::Shape::dashed_line(
+                        &[from, to],
+                        egui::Stroke::new(1.0, style::ACCENT),
+                        6.0,
+                        4.0,
+                    ));
+                }
+            }
+        }
         for line in lines {
             let points: Option<Vec<egui::Pos2>> = line
                 .iter()
@@ -405,6 +494,7 @@ impl SolidBuilder {
                         ui.checkbox(&mut how.bevel, "abschrägen");
                         ui.end_row();
                     });
+                ui.weak("Mit der Maus verschieben. Alt hält das Einrasten aus.");
                 ui.separator();
                 ui.horizontal(|ui| {
                     apply = ui.button("Prägen").clicked();

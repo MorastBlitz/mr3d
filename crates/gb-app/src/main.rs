@@ -737,9 +737,13 @@ impl eframe::App for SolidBuilder {
                     ui.allocate_exact_size(available, egui::Sense::click_and_drag());
 
                 // While measuring, dragging only turns the view.
-                let dragging = self.measure.is_none()
-                    && self.stamp.is_none()
-                    && self.drag_interaction(rect, &response, &device, &queue);
+                let dragging = if self.stamp.is_some() {
+                    let free = !context.input(|input| input.modifiers.alt);
+                    self.stamp_interaction(rect, &response, free)
+                } else {
+                    self.measure.is_none()
+                        && self.drag_interaction(rect, &response, &device, &queue)
+                };
 
                 // Orbiting is suppressed while a body or a handle is being
                 // dragged, otherwise the same gesture would move the camera too.
@@ -843,11 +847,7 @@ impl eframe::App for SolidBuilder {
                         self.measure_click(rect, pointer);
                     }
                 } else if self.stamp.is_some() {
-                    if response.clicked()
-                        && let Some(pointer) = response.interact_pointer_pos()
-                    {
-                        self.stamp_click(rect, pointer);
-                    }
+                    // Handled above, together with dragging.
                 } else if response.clicked() {
                     let shift = context.input(|input| input.modifiers.shift);
                     let picked = response

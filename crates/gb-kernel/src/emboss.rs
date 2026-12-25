@@ -4,6 +4,7 @@
 //! carried onto the surface: straight down for the planar projection, toward
 //! the body's axis or centre for the cylindrical and spherical ones.
 
+use crate::face::frame;
 use gb_core::{DVec2, DVec3, GbError, Mesh, Progress, Result};
 use gb_manifold::Solid;
 
@@ -73,13 +74,7 @@ impl Carrier {
         let (base, out) = match self.how.projection {
             Projection::Planar => {
                 let out = self.how.normal.normalize_or(DVec3::Z);
-                let hint = if out.z.abs() > 0.99 {
-                    DVec3::Y
-                } else {
-                    DVec3::Z
-                };
-                let up = (hint - out * hint.dot(out)).normalize();
-                let right = up.cross(out);
+                let (right, up) = frame(out);
                 (anchor + right * at.x + up * at.y, out)
             }
             Projection::Cylindrical => {
