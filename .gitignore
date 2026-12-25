@@ -1,0 +1,21 @@
+/target
+/.cargo/config.toml
+**/*.rs.bk
+*.pdb
+.DS_Store
+
+# Manifold is vendored as a submodule; never commit its build output.
+/third_party/manifold/build
+/third_party/manifold/build-*
+
+# Local spike scratch output.
+/spikes/**/out
+
+# macOS app bundle output; regenerate with dist/make-bundle.sh.
+/dist/icon.png
+/dist/AppIcon.iconset
+/dist/AppIcon.icns
+/dist/*.app
+
+# Editor local history
+.history/

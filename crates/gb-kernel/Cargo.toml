@@ -1,0 +1,16 @@
+[package]
+name = "gb-kernel"
+description = "Solid Builder geometry kernel: parametric primitives and validated CSG operators."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+gb-core = { path = "../gb-core" }
+gb-manifold = { path = "../gb-manifold" }
+
+[dev-dependencies]
+# Only for the end-to-end pipeline test; the kernel itself never touches files.
+gb-io = { path = "../gb-io" }

@@ -1,0 +1,15 @@
+[package]
+name = "gb-view"
+description = "Solid Builder viewport: wgpu scene renderer, camera and grid, rendering into an offscreen texture."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+gb-core = { path = "../gb-core" }
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = "0.34"
+# Must stay on the same major version as eframe's wgpu re-export in gb-app.
+wgpu = "30.0"

@@ -1,0 +1,6 @@
+[toolchain]
+# Pinned so every contributor and CI runner compiles with the same rustc.
+# Bump deliberately, together with a green CI run.
+channel = "1.99.1"
+components = ["rustfmt", "clippy"]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]

@@ -1,0 +1,12 @@
+[package]
+name = "gb-core"
+description = "Solid Builder shared primitives: math, canonical units, entity ids, errors, cancellation and the triangle mesh type."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+glam = "0.34.2"
+thiserror = "2.0.21"

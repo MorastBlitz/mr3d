@@ -1,0 +1,28 @@
+[package]
+name = "gb-app"
+description = "Solid Builder desktop application: the window that ties kernel, document and viewport together."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "solid-builder"
+path = "src/main.rs"
+
+[dependencies]
+gb-core = { path = "../gb-core" }
+gb-doc = { path = "../gb-doc" }
+gb-io = { path = "../gb-io" }
+gb-kernel = { path = "../gb-kernel" }
+gb-view = { path = "../gb-view" }
+eframe = { version = "0.37", default-features = false, features = [
+    "wgpu",
+    "default_fonts",
+] }
+# Only for the offscreen `--screenshot` self-check, which blocks on the GPU.
+pollster = "1.0"
+# For the gizmo's own projection maths; same version gb-view uses.
+glam = "0.34"
+rfd = "0.17.2"

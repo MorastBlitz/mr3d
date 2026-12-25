@@ -1,0 +1,16 @@
+[package]
+name = "spike-viewport"
+description = "Phase 0 viewport spike: how fast can we draw a million triangles, and does egui coexist with a custom wgpu pass?"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Deliberately NOT a member of the root workspace: a spike is throwaway, and
+# the production workspace must not gain GUI dependencies before gb-view exists.
+[workspace]
+
+[dependencies]
+bytemuck = "1.25.2"
+eframe = { version = "0.37.0", default-features = false, features = ["wgpu", "default_fonts"] }
+glam = "0.34.2"
+pollster = "1.0.1"

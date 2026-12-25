@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/gb-app",
+    "crates/gb-core",
+    "crates/gb-doc",
+    "crates/gb-io",
+    "crates/gb-kernel",
+    "crates/gb-manifold",
+    "crates/gb-view",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+authors = ["Solid Builder contributors"]
+
+[profile.release]
+# Geometry kernels are hot, thin-LTO across crate boundaries pays for itself and
+# line tables keep stack traces readable in crash reports.
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only"
