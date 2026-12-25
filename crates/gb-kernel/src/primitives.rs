@@ -315,6 +315,28 @@ pub fn wedge(size: DVec3) -> Mesh {
     build(positions, indices)
 }
 
+/// A prism with a regular hexagon as its base, centred on the origin.
+/// `radius` reaches the corners.
+pub fn hexagon(radius: f64, height: f64) -> Mesh {
+    cylinder(radius, height, 6)
+}
+
+/// A regular tetrahedron standing on one face, half its height above and half
+/// below the origin.
+pub fn tetrahedron(edge: f64) -> Mesh {
+    let radius = edge / 3.0_f64.sqrt();
+    let half = edge * (2.0_f64 / 3.0).sqrt() * 0.5;
+    let mut positions: Vec<DVec3> = (0..3)
+        .map(|corner| {
+            let angle = f64::from(corner) * std::f64::consts::TAU / 3.0;
+            DVec3::new(radius * angle.cos(), radius * angle.sin(), -half)
+        })
+        .collect();
+    positions.push(DVec3::new(0.0, 0.0, half));
+
+    build(positions, vec![[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +438,17 @@ mod tests {
         let mesh = cube(DVec3::splat(10.0));
         let centre = mesh.bounds().center();
         assert!(centre.length() < 1e-12, "cube centre drifted to {centre:?}");
+    }
+
+    #[test]
+    fn hexagon_prism_is_solid_with_the_analytic_volume() {
+        let area = 1.5 * 3.0_f64.sqrt() * 100.0;
+        assert_solid(&hexagon(10.0, 5.0), area * 5.0, 1e-6, "hexagon");
+    }
+
+    #[test]
+    fn tetrahedron_is_solid_with_the_analytic_volume() {
+        let volume = 1000.0 / (6.0 * 2.0_f64.sqrt());
+        assert_solid(&tetrahedron(10.0), volume, 1e-6, "tetrahedron");
     }
 }

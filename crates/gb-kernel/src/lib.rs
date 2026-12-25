@@ -17,5 +17,5 @@ pub mod primitives;
 pub mod repair;
 
 pub use csg::{Operation, apply, difference, intersection, union};
-pub use primitives::{cone, cube, cylinder, pyramid, sphere, torus, wedge};
+pub use primitives::{cone, cube, cylinder, hexagon, pyramid, sphere, tetrahedron, torus, wedge};
 pub use repair::{boundary_loops, fill_holes, unify_normals};
