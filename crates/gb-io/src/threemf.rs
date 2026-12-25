@@ -1,4 +1,4 @@
-//! 3D Manufacturing Format (3MF) reading.
+//! 3D Manufacturing Format (3MF) reading and writing.
 //!
 //! A 3MF file is a ZIP archive whose `3D/3dmodel.model` part holds an XML mesh
 //! plus a `build` list that places objects with 4x3 transforms. Units are
@@ -9,11 +9,16 @@
 //! lattices, slice stacks). Meshes are what a solid modeller needs, so other
 //! resources are skipped rather than half-parsed.
 
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 
 use gb_core::{DMat4, DVec3, GbError, Mesh, Result};
 use quick_xml::Reader;
 use quick_xml::events::Event;
+use zip::write::SimpleFileOptions;
+
+/// Marks a file as written by this application, so it can be reopened with
+/// each object's mesh and placement kept apart.
+const APPLICATION: &str = "Solid Builder";
 
 /// One placed object from the build list.
 #[derive(Debug)]
@@ -22,8 +27,42 @@ pub struct ThreeMfObject {
     pub mesh: Mesh,
 }
 
-/// Parses a 3MF archive.
+/// One object of a scene, with its placement kept apart from its mesh.
+#[derive(Debug)]
+pub struct SceneObject {
+    pub name: String,
+    pub mesh: Mesh,
+    pub transform: DMat4,
+}
+
+/// A whole 3MF file.
+#[derive(Debug)]
+pub struct Scene {
+    /// Written by this application. Only then are the placements separate; in
+    /// foreign files they may contain shear, so they are baked into the mesh
+    /// and every transform is the identity.
+    pub own: bool,
+    pub objects: Vec<SceneObject>,
+}
+
+/// Parses a 3MF archive into placed meshes.
 pub fn read(bytes: &[u8]) -> Result<Vec<ThreeMfObject>> {
+    Ok(read_scene(bytes)?
+        .objects
+        .into_iter()
+        .map(|object| ThreeMfObject {
+            name: object.name,
+            mesh: if object.transform == DMat4::IDENTITY {
+                object.mesh
+            } else {
+                object.mesh.transformed(object.transform)
+            },
+        })
+        .collect())
+}
+
+/// Parses a 3MF archive.
+pub fn read_scene(bytes: &[u8]) -> Result<Scene> {
     let model_xml = read_model_part(bytes)?;
     let model = parse_model(&model_xml)?;
 
@@ -60,10 +99,20 @@ pub fn read(bytes: &[u8]) -> Result<Vec<ThreeMfObject>> {
         }
 
         let scale = model.unit_scale;
+        // The offset is stated in the file's unit just like the vertices.
+        let mut transform = placement.transform;
+        transform.w_axis = (transform.w_axis.truncate() * scale).extend(1.0);
+
         let positions: Vec<DVec3> = object
             .vertices
             .iter()
-            .map(|vertex| placement.transform.transform_point3(*vertex * scale))
+            .map(|vertex| {
+                if model.own {
+                    *vertex * scale
+                } else {
+                    transform.transform_point3(*vertex * scale)
+                }
+            })
             .collect();
 
         for triangle in &object.triangles {
@@ -82,13 +131,18 @@ pub fn read(bytes: &[u8]) -> Result<Vec<ThreeMfObject>> {
         // object, which a generic index error cannot.
         let mesh = Mesh::new(positions, object.triangles.clone())?;
 
-        objects.push(ThreeMfObject {
+        objects.push(SceneObject {
             name: if object.name.is_empty() {
                 format!("Objekt {}", object.id)
             } else {
                 object.name.clone()
             },
             mesh,
+            transform: if model.own {
+                transform
+            } else {
+                DMat4::IDENTITY
+            },
         });
     }
 
@@ -98,7 +152,93 @@ pub fn read(bytes: &[u8]) -> Result<Vec<ThreeMfObject>> {
         ));
     }
 
-    Ok(objects)
+    Ok(Scene {
+        own: model.own,
+        objects,
+    })
+}
+
+/// Writes objects as a 3MF archive in millimetres.
+pub fn write(objects: &[SceneObject]) -> Result<Vec<u8>> {
+    if objects.is_empty() {
+        return Err(GbError::Format(
+            "a 3MF file needs at least one object".to_owned(),
+        ));
+    }
+
+    let mut model = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<metadata name="Application">{APPLICATION}</metadata>
+<resources>
+"#
+    );
+    let mut build = String::new();
+
+    for (index, object) in objects.iter().enumerate() {
+        let id = index + 1;
+        let name = quick_xml::escape::escape(object.name.as_str());
+        model.push_str(&format!(
+            "<object id=\"{id}\" name=\"{name}\" type=\"model\"><mesh><vertices>\n"
+        ));
+        for vertex in object.mesh.positions() {
+            let DVec3 { x, y, z } = *vertex;
+            model.push_str(&format!("<vertex x=\"{x}\" y=\"{y}\" z=\"{z}\"/>\n"));
+        }
+        model.push_str("</vertices><triangles>\n");
+        for [a, b, c] in object.mesh.triangles() {
+            model.push_str(&format!("<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>\n"));
+        }
+        model.push_str("</triangles></mesh></object>\n");
+
+        let numbers: Vec<String> = [
+            object.transform.x_axis,
+            object.transform.y_axis,
+            object.transform.z_axis,
+            object.transform.w_axis,
+        ]
+        .iter()
+        .flat_map(|column| [column.x, column.y, column.z])
+        .map(|number| number.to_string())
+        .collect();
+        build.push_str(&format!(
+            "<item objectid=\"{id}\" transform=\"{}\"/>\n",
+            numbers.join(" ")
+        ));
+    }
+
+    model.push_str(&format!(
+        "</resources>\n<build>\n{build}</build>\n</model>\n"
+    ));
+
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>"#,
+        ),
+        ("3D/3dmodel.model", model.as_str()),
+    ];
+
+    let failed = |error: String| GbError::Format(format!("3MF could not be written: {error}"));
+    let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (name, content) in parts {
+        archive
+            .start_file(name, SimpleFileOptions::default())
+            .map_err(|error| failed(error.to_string()))?;
+        archive
+            .write_all(content.as_bytes())
+            .map_err(|error| failed(error.to_string()))?;
+    }
+    let cursor = archive
+        .finish()
+        .map_err(|error| failed(error.to_string()))?;
+    Ok(cursor.into_inner())
 }
 
 /// Pulls the model XML out of the archive.
@@ -145,6 +285,7 @@ struct Model {
     unit_scale: f64,
     objects: Vec<ModelObject>,
     build: Vec<Placement>,
+    own: bool,
 }
 
 fn parse_model(xml: &str) -> Result<Model> {
@@ -155,9 +296,11 @@ fn parse_model(xml: &str) -> Result<Model> {
         unit_scale: 1.0,
         objects: Vec::new(),
         build: Vec::new(),
+        own: false,
     };
 
     let mut inside_build = false;
+    let mut inside_application = false;
 
     loop {
         match reader.read_event() {
@@ -169,6 +312,12 @@ fn parse_model(xml: &str) -> Result<Model> {
                 let name = String::from_utf8_lossy(element.name().as_ref()).into_owned();
 
                 match name.as_str() {
+                    "metadata" => {
+                        inside_application = element.attributes().flatten().any(|attribute| {
+                            attribute.key.as_ref() == b"name"
+                                && attribute.value.as_ref() == b"Application"
+                        });
+                    }
                     "model" => {
                         for attribute in element.attributes().flatten() {
                             if attribute.key.as_ref() == b"unit" {
@@ -180,7 +329,13 @@ fn parse_model(xml: &str) -> Result<Model> {
                     "object" => {
                         let mut object = ModelObject::default();
                         for attribute in element.attributes().flatten() {
-                            let value = String::from_utf8_lossy(&attribute.value).into_owned();
+                            // Names may contain escaped markup characters.
+                            let value = attribute
+                                .normalized_value(quick_xml::XmlVersion::Explicit1_0)
+                                .map_err(|error| {
+                                    GbError::Format(format!("3MF XML is malformed: {error}"))
+                                })?
+                                .into_owned();
                             match attribute.key.as_ref() {
                                 b"id" => object.id = value,
                                 b"name" => object.name = value,
@@ -261,7 +416,12 @@ fn parse_model(xml: &str) -> Result<Model> {
                     _ => {}
                 }
             }
+            Ok(Event::Text(text)) if inside_application => {
+                let content: &[u8] = &text;
+                model.own = content == APPLICATION.as_bytes();
+            }
             Ok(Event::End(element)) => {
+                inside_application = false;
                 let name = String::from_utf8_lossy(element.name().as_ref()).into_owned();
                 if name == "build" {
                     inside_build = false;
@@ -296,9 +456,8 @@ fn unit_scale(unit: &str) -> Result<f64> {
 
 /// Parses the 12 numbers of a 3MF transform.
 ///
-/// 3MF stores the first three columns of a 4x4 matrix as row-major triples, with
-/// the translation in the last triple and the fourth column implicitly
-/// `0, 0, 0, 1`.
+/// 3MF stores a 4x4 matrix for row vectors as four triples, the last one being
+/// the translation; the fourth column is implicitly `0, 0, 0, 1`.
 fn parse_transform(value: &str) -> Result<DMat4> {
     let numbers: Vec<f64> = value
         .split_whitespace()
@@ -313,27 +472,14 @@ fn parse_transform(value: &str) -> Result<DMat4> {
         )));
     }
 
-    // 3MF writes the matrix row-major with the last row holding the
-    // translation, i.e. points are transformed as `p * M`. glam multiplies as
-    // `M * p`, so the transpose is what goes in: column 3 carries the
-    // translation, and the rotation columns lose their fourth component.
+    // 3MF multiplies row vectors (`p * M`), glam column vectors (`M * p`). The
+    // transpose of a row-vector matrix has each file triple as one column.
+    let n = &numbers;
     let columns = [
-        numbers[0],
-        numbers[3],
-        numbers[6],
-        0.0,
-        numbers[1],
-        numbers[4],
-        numbers[7],
-        0.0,
-        numbers[2],
-        numbers[5],
-        numbers[8],
-        0.0,
-        numbers[9],
-        numbers[10],
-        numbers[11],
-        1.0,
+        n[0], n[1], n[2], 0.0, //
+        n[3], n[4], n[5], 0.0, //
+        n[6], n[7], n[8], 0.0, //
+        n[9], n[10], n[11], 1.0,
     ];
 
     Ok(DMat4::from_cols_array(&columns))
@@ -477,5 +623,83 @@ mod tests {
         let xml = model("millimeter", TRIANGLE_OBJECT, "");
         let objects = read(&archive(&xml)).expect("3MF parses");
         assert_eq!(objects.len(), 1);
+    }
+
+    fn scene_object(name: &str, transform: DMat4) -> SceneObject {
+        SceneObject {
+            name: name.to_owned(),
+            mesh: Mesh::new(
+                vec![DVec3::ZERO, DVec3::X * 10.0, DVec3::Y * 10.0],
+                vec![[0, 1, 2]],
+            )
+            .expect("triangle"),
+            transform,
+        }
+    }
+
+    #[test]
+    fn a_written_project_reads_back_with_names_meshes_and_placement() {
+        let moved = DMat4::from_scale_rotation_translation(
+            DVec3::splat(2.0),
+            gb_core::DQuat::from_rotation_z(0.5),
+            DVec3::new(1.0, -2.5, 3.0),
+        );
+        let written = [scene_object("a", DMat4::IDENTITY), scene_object("b", moved)];
+        let scene = read_scene(&write(&written).expect("write")).expect("read");
+
+        assert!(scene.own);
+        assert_eq!(scene.objects.len(), 2);
+        assert_eq!(scene.objects[1].name, "b");
+        assert_eq!(
+            scene.objects[1].mesh.positions(),
+            written[1].mesh.positions()
+        );
+        assert_eq!(
+            scene.objects[1].mesh.triangles(),
+            written[1].mesh.triangles()
+        );
+        assert!(scene.objects[1].transform.abs_diff_eq(moved, 1e-9));
+    }
+
+    #[test]
+    fn names_with_markup_characters_and_umlauts_survive() {
+        let name = r#"Würfel <1> & "zwei" 'drei'"#;
+        let bytes = write(&[scene_object(name, DMat4::IDENTITY)]).expect("write");
+        assert_eq!(read_scene(&bytes).expect("read").objects[0].name, name);
+        assert_eq!(read(&bytes).expect("import")[0].name, name);
+    }
+
+    #[test]
+    fn the_unit_also_scales_the_translation() {
+        let xml = model(
+            "meter",
+            TRIANGLE_OBJECT,
+            r#"<item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 2"/>"#,
+        );
+        let scene = read_scene(&archive(&xml)).expect("read");
+
+        assert!(!scene.own, "a foreign file is not one of ours");
+        assert_eq!(scene.objects[0].transform, DMat4::IDENTITY);
+        assert!((scene.objects[0].mesh.bounds().min.z - 2000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_rotation_turns_the_way_the_3mf_specification_says() {
+        // Row-vector convention: the first triple is where the X axis ends up.
+        // "0 1 0" therefore turns +X into +Y.
+        let xml = model(
+            "millimeter",
+            TRIANGLE_OBJECT,
+            r#"<item objectid="1" transform="0 1 0 -1 0 0 0 0 1 0 0 0"/>"#,
+        );
+        let bounds = read(&archive(&xml)).expect("read")[0].mesh.bounds();
+
+        assert!((bounds.max.y - 10.0).abs() < 1e-9, "{bounds:?}");
+        assert!((bounds.min.x + 10.0).abs() < 1e-9, "{bounds:?}");
+    }
+
+    #[test]
+    fn writing_nothing_is_refused() {
+        assert!(write(&[]).is_err());
     }
 }
