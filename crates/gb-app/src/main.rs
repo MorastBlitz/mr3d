@@ -6,7 +6,7 @@
 //! ```text
 //! gb-doc    what the user has        (bodies, transforms, selection, history)
 //! gb-kernel what geometry means      (primitives, booleans)
-//! gb-io     what enters and leaves   (STL, OBJ, PLY, 3MF in, STL out)
+//! gb-io     what enters and leaves   (STL, OBJ, PLY, 3MF, VRML in; 3MF, STL out)
 //! gb-view   what the user sees       (offscreen renderer, camera, picking)
 //! ```
 //!
@@ -24,6 +24,7 @@ use gb_core::{DMat4, DVec3, EntityId, Progress};
 use gb_doc::{Body, Document, Placement, Snapshot};
 use gb_view::{Camera, DrawInstance, MeshHandle, SceneRenderer};
 
+mod files;
 mod gizmo;
 mod style;
 
@@ -40,6 +41,8 @@ const SNAP_MM: f64 = 1.0;
 const RAIL_WIDTH: f32 = 104.0;
 /// Width of the right inspector, in points.
 const INSPECTOR_WIDTH: f32 = 240.0;
+/// Height kept free for the status strip below the viewport.
+const STATUS_HEIGHT: f32 = 76.0;
 
 /// An axis drag in progress.
 ///
@@ -111,12 +114,19 @@ mod strings {
     pub const DUPLICATE: &str = "Duplizieren";
     pub const REPAIR: &str = "Reparieren";
     pub const FRAME: &str = "Einpassen";
-    pub const EXPORT: &str = "Als STL speichern";
+    pub const EXPORT: &str = "STL exportieren";
+    pub const ADD: &str = "Hinzufügen";
+    pub const SAVE: &str = "Speichern";
+    pub const SAVE_AS: &str = "Speichern unter";
+    pub const INFO: &str = "Modellinfo";
     pub const NEW: &str = "Neu";
     pub const OPEN: &str = "Öffnen";
     pub const UNDO: &str = "Rückgängig";
     pub const REDO: &str = "Wiederholen";
+    #[cfg(target_os = "macos")]
     pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · ⌫ löschen · ⌘D duplizieren";
+    #[cfg(not(target_os = "macos"))]
+    pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · Entf löschen · Strg+D duplizieren";
 }
 
 /// Which primitive a toolbar button adds.
@@ -183,6 +193,13 @@ struct SolidBuilder {
     gizmo_drag: Option<GizmoDrag>,
     ground_drag: Option<GroundDrag>,
     scale_drag: Option<ScaleDrag>,
+    /// The project file "save" writes to, once there is one.
+    project: Option<PathBuf>,
+    /// The state on disk, or the start state; anything else is unsaved.
+    saved: Snapshot,
+    title: String,
+    close_confirmed: bool,
+    show_info: bool,
 }
 
 impl SolidBuilder {
@@ -208,6 +225,11 @@ impl SolidBuilder {
             gizmo_drag: None,
             ground_drag: None,
             scale_drag: None,
+            project: None,
+            saved: Document::new().snapshot(),
+            title: String::new(),
+            close_confirmed: false,
+            show_info: false,
         };
 
         // A coaxial cube and cylinder, so the very first click on "Abziehen"
@@ -215,20 +237,13 @@ impl SolidBuilder {
         let block = app
             .document
             .add(Body::new("Würfel", gb_kernel::cube(DVec3::splat(40.0))));
-        let bore = app.document.add(
+        app.document.add(
             Body::new("Zylinder", gb_kernel::cylinder(7.0, 60.0, 96))
                 .with_color([0.86, 0.58, 0.34]),
         );
         app.document.select_only(block);
-        app.status = format!(
-            "Bereit: {} und {} sind ausgewählt. Mit Umschalt-Klick mehrere wählen.",
-            app.document
-                .get(block)
-                .map_or("?", |body| body.name.as_str()),
-            app.document
-                .get(bore)
-                .map_or("?", |body| body.name.as_str()),
-        );
+        app.saved = app.document.snapshot();
+        app.status = "Bereit. Mit Umschalt-Klick mehrere Körper wählen.".to_owned();
         app
     }
 
@@ -401,29 +416,6 @@ impl SolidBuilder {
         self.status = "Gelöscht".to_owned();
     }
 
-    fn export_stl(&mut self) {
-        let mesh = self
-            .document
-            .selected_bodies()
-            .first()
-            .map(|body| body.world_mesh());
-
-        let Some(mesh) = mesh else {
-            self.status = "Zum Speichern einen Körper auswählen".to_owned();
-            return;
-        };
-
-        let bytes = gb_io::write_stl_binary(&mesh);
-        let path = PathBuf::from("solid-builder-export.stl");
-        match std::fs::write(&path, &bytes) {
-            Ok(()) => {
-                let absolute = std::fs::canonicalize(&path).unwrap_or(path);
-                self.status = format!("Gespeichert: {}", absolute.display());
-            }
-            Err(error) => self.status = format!("Speichern fehlgeschlagen: {error}"),
-        }
-    }
-
     /// Imports any supported format. Multiple objects become multiple bodies.
     fn import(&mut self, path: &Path) {
         let bytes = match std::fs::read(path) {
@@ -485,17 +477,6 @@ impl SolidBuilder {
         };
     }
 
-    /// Native open dialog, restricted to the formats we can read.
-    fn open_dialog(&mut self) {
-        let selection = rfd::FileDialog::new()
-            .add_filter("3D-Modelle", &gb_io::Format::EXTENSIONS)
-            .pick_file();
-
-        if let Some(path) = selection {
-            self.import(&path);
-        }
-    }
-
     /// Uploads geometry and instance data that changed since the last frame.
     fn sync_gpu(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         let Self {
@@ -553,7 +534,7 @@ impl SolidBuilder {
         let mut clicked = None;
         for body in self.document.bodies() {
             let selected = self.document.is_selected(body.id);
-            let label = format!("{}  ({} △)", body.name, body.mesh.triangle_count());
+            let label = format!("{}  ({} Dreiecke)", body.name, body.mesh.triangle_count());
             if ui.selectable_label(selected, label).clicked() {
                 clicked = Some(body.id);
             }
@@ -671,6 +652,15 @@ impl SolidBuilder {
                 if ui.button(strings::OPEN).clicked() {
                     self.open_dialog();
                 }
+                if ui.button(strings::ADD).clicked() {
+                    self.add_dialog();
+                }
+                if ui.button(strings::SAVE).clicked() {
+                    self.save();
+                }
+                if ui.button(strings::SAVE_AS).clicked() {
+                    self.save_as();
+                }
                 if ui.button(strings::EXPORT).clicked() {
                     self.export_stl();
                 }
@@ -698,6 +688,9 @@ impl SolidBuilder {
                 if ui.button(strings::FRAME).clicked() {
                     self.camera.frame(&self.document.bounds());
                 }
+                if ui.button(strings::INFO).clicked() {
+                    self.show_info = !self.show_info;
+                }
             });
         });
     }
@@ -706,14 +699,13 @@ impl SolidBuilder {
     fn status_strip(&mut self, ui: &mut egui::Ui) {
         style::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
+            ui.label(&self.status);
             ui.horizontal(|ui| {
-                ui.label(&self.status);
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak(strings::HINT);
-                    ui.separator();
-                    ui.weak(format!("{:.2} ms", self.last_draw_ms));
-                });
+                ui.weak(format!("{:.2} ms", self.last_draw_ms));
+                ui.separator();
+                ui.add(
+                    egui::Label::new(egui::RichText::new(strings::HINT).small().weak()).truncate(),
+                );
             });
         });
     }
@@ -1039,15 +1031,6 @@ impl SolidBuilder {
         self.status = format!("{} Körper dupliziert", selection.len());
     }
 
-    /// Empties the document as one undoable step.
-    fn new_scene(&mut self) {
-        self.document
-            .edit("Neue Szene", |document| document.clear());
-        self.meshes_dirty = true;
-        self.instances_dirty = true;
-        self.status = "Neue Szene".to_owned();
-    }
-
     /// Draws a thin frame around every selected body, like 3D Builder's
     /// selection outline.
     /// Union of the projected bounds of every selected body.
@@ -1222,6 +1205,19 @@ impl eframe::App for SolidBuilder {
         });
         let undo_pressed =
             context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+        let command = egui::Modifiers::COMMAND;
+        // As with redo, the shifted variant has to be consumed first.
+        if context
+            .input_mut(|input| input.consume_key(command | egui::Modifiers::SHIFT, egui::Key::S))
+        {
+            self.save_as();
+        } else if context.input_mut(|input| input.consume_key(command, egui::Key::S)) {
+            self.save();
+        }
+        if context.input_mut(|input| input.consume_key(command, egui::Key::O)) {
+            self.open_dialog();
+        }
+
         if redo_pressed {
             self.redo();
         } else if undo_pressed {
@@ -1249,7 +1245,15 @@ impl eframe::App for SolidBuilder {
             self.action_bar(ui);
             ui.separator();
 
-            ui.horizontal_top(|ui| {
+            // The row gets a fixed height: its vertical separators would
+            // otherwise stretch to the window edge and push the status strip out.
+            let row = egui::vec2(
+                ui.available_width(),
+                (ui.available_height() - STATUS_HEIGHT).max(200.0),
+            );
+            let layout = egui::Layout::left_to_right(egui::Align::Min);
+            ui.allocate_ui_with_layout(row, layout, |ui| {
+                ui.set_height(row.y);
                 ui.vertical(|ui| {
                     ui.set_width(RAIL_WIDTH);
                     self.tool_rail(ui);
@@ -1429,6 +1433,9 @@ impl eframe::App for SolidBuilder {
             ui.separator();
             self.status_strip(ui);
         });
+
+        self.model_info(&context);
+        self.window_upkeep(&context);
     }
 }
 

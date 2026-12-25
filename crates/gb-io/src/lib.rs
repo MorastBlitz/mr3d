@@ -15,10 +15,7 @@
 //! | 3MF | yes | honours the declared unit and the build transforms |
 //! | VRML | yes | `IndexedFaceSet` geometry, metres by convention |
 //! | STL | export | binary |
-//!
-//! That is the complete import list of Microsoft's 3D Builder. Exporting is
-//! deliberately STL-only: it is the one format every slicer and printer accepts,
-//! and one well-tested writer beats four half-tested ones.
+//! | 3MF | export | the project format, see [`threemf::write`] |
 
 pub mod obj;
 pub mod ply;
