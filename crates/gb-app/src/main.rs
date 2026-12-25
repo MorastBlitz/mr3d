@@ -31,6 +31,7 @@ mod files;
 mod gizmo;
 mod icons;
 mod measure;
+mod stamp;
 mod style;
 
 /// Width of the object list, in points.
@@ -166,6 +167,10 @@ struct SolidBuilder {
     tool: Option<edit::Tool>,
     /// A computation running in the background.
     job: Option<edit::Job>,
+    stamp: Option<stamp::Stamp>,
+    relief: Option<stamp::Relief>,
+    /// Installed fonts, read when first needed.
+    fonts: Option<Vec<gb_io::font::Font>>,
 }
 
 impl SolidBuilder {
@@ -214,6 +219,9 @@ impl SolidBuilder {
             measure: None,
             tool: None,
             job: None,
+            stamp: None,
+            relief: None,
+            fonts: None,
         };
 
         // A coaxial cube and cylinder, so the very first click on "Abziehen"
@@ -634,7 +642,10 @@ impl SolidBuilder {
 
         if context.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             // Escape leaves the measuring tool before it drops the selection.
-            if self.measure.take().is_none() && self.tool.take().is_none() {
+            if self.measure.take().is_none()
+                && self.tool.take().is_none()
+                && self.stamp.take().is_none()
+            {
                 self.document.clear_selection();
                 self.instances_dirty = true;
             }
@@ -714,6 +725,7 @@ impl eframe::App for SolidBuilder {
 
                 // While measuring, dragging only turns the view.
                 let dragging = self.measure.is_none()
+                    && self.stamp.is_none()
                     && self.drag_interaction(rect, &response, &device, &queue);
 
                 // Orbiting is suppressed while a body or a handle is being
@@ -801,9 +813,10 @@ impl eframe::App for SolidBuilder {
                     );
                 }
 
-                if self.measure.is_none() {
+                if self.measure.is_none() && self.stamp.is_none() {
                     self.paint_handles(ui, rect);
                 }
+                self.paint_stamp(ui, rect);
                 self.paint_measure(ui, rect);
                 self.paint_tool_plane(ui, rect);
 
@@ -812,6 +825,12 @@ impl eframe::App for SolidBuilder {
                         && let Some(pointer) = response.interact_pointer_pos()
                     {
                         self.measure_click(rect, pointer);
+                    }
+                } else if self.stamp.is_some() {
+                    if response.clicked()
+                        && let Some(pointer) = response.interact_pointer_pos()
+                    {
+                        self.stamp_click(rect, pointer);
                     }
                 } else if response.clicked() {
                     let shift = context.input(|input| input.modifiers.shift);
@@ -826,7 +845,7 @@ impl eframe::App for SolidBuilder {
                     self.instances_dirty = true;
                 }
 
-                if self.measure.is_none() {
+                if self.measure.is_none() && self.stamp.is_none() {
                     self.transform_bar(&context, rect);
                 }
                 context.request_repaint();
@@ -834,6 +853,7 @@ impl eframe::App for SolidBuilder {
 
         self.model_info(&context);
         self.tool_windows(&context);
+        self.stamp_windows(&context);
         self.window_upkeep(&context);
     }
 }

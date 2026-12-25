@@ -17,11 +17,11 @@
 //! | STL | export | binary |
 //! | 3MF | export | the project format, see [`threemf::write`] |
 
+pub mod font;
 pub mod obj;
+pub mod picture;
 pub mod ply;
 pub mod stl;
-pub mod font;
-pub mod picture;
 pub mod threemf;
 pub mod vrml;
 pub mod weld;

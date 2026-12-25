@@ -20,6 +20,8 @@ impl SolidBuilder {
         self.measure = match self.measure {
             Some(_) => None,
             None => {
+                self.tool = None;
+                self.stamp = None;
                 self.status = "Messen: zwei Punkte anklicken, Esc beendet".to_owned();
                 Some(Measure {
                     points: Vec::new(),

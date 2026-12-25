@@ -72,9 +72,12 @@ pub(super) struct Job {
 }
 
 /// What went wrong, in words for the status line.
-fn explain(step: &str, error: GbError) -> String {
+pub(super) fn explain(step: &str, error: GbError) -> String {
     let reason = match error {
         GbError::NotWatertight { .. } => "ein Objekt ist nicht geschlossen, bitte erst reparieren",
+        GbError::OperationFailed(_) if step == "Prägen" => {
+            "das Muster ragt über das Objekt hinaus, bitte verschieben oder verkleinern"
+        }
         GbError::OperationFailed(_) if step == "Aushöhlen" => {
             "das Objekt ist für diese Wandstärke zu dünn"
         }
@@ -125,7 +128,7 @@ fn run(tool: Tool, bounds: Aabb, mesh: &Mesh, progress: &Progress) -> gb_core::R
 }
 
 /// A drag field for a length stored in millimetres and shown in `unit`.
-fn length_field(ui: &mut egui::Ui, millimetres: &mut f64, unit: Unit) {
+pub(super) fn length_field(ui: &mut egui::Ui, millimetres: &mut f64, unit: Unit) {
     let mut shown = unit.from_mm(*millimetres);
     let field = egui::DragValue::new(&mut shown)
         .speed(unit.from_mm(0.2))
@@ -152,11 +155,12 @@ impl SolidBuilder {
             *height = (bounds.min.z + bounds.size().z * 0.1).max(0.1);
         }
         self.measure = None;
+        self.stamp = None;
         self.tool = Some(tool);
     }
 
     /// Runs `work` on its own thread; the window shows that it is busy.
-    fn start(
+    pub(super) fn start(
         &mut self,
         context: &egui::Context,
         step: &'static str,
@@ -269,6 +273,7 @@ impl SolidBuilder {
                     document.set_selection(selection);
                 });
                 self.tool = None;
+                self.stamp = None;
                 self.meshes_dirty = true;
                 self.instances_dirty = true;
                 self.status = format!("{} fertig", job.step);

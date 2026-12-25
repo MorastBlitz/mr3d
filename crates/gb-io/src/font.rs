@@ -87,7 +87,7 @@ pub fn system_fonts() -> Vec<Font> {
             }
         }
     }
-    found.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    found.sort_by_cached_key(|font| font.name.to_lowercase());
     found.dedup_by(|a, b| a.name == b.name);
     found
 }
@@ -206,9 +206,10 @@ mod tests {
     fn an_installed_font_draws_letters_with_holes() {
         let fonts = system_fonts();
         // A machine without any of these has nothing to check this with.
-        let Some(font) = fonts.iter().find(|font| {
-            ["Arial", "Segoe UI", "Helvetica"].contains(&font.name.as_str())
-        }) else {
+        let Some(font) = fonts
+            .iter()
+            .find(|font| ["Arial", "Segoe UI", "Helvetica"].contains(&font.name.as_str()))
+        else {
             return;
         };
         let data = std::fs::read(&font.path).expect("font file");
@@ -218,7 +219,11 @@ mod tests {
         let two = text_contours(&data, font.index, "oo").expect("outline");
         assert_eq!(two.len(), 4);
         let rightmost = |contours: &[Vec<DVec2>]| {
-            contours.iter().flatten().map(|p| p.x).fold(f64::MIN, f64::max)
+            contours
+                .iter()
+                .flatten()
+                .map(|p| p.x)
+                .fold(f64::MIN, f64::max)
         };
         assert!(rightmost(&two) > rightmost(&round) * 1.8, "letters advance");
     }

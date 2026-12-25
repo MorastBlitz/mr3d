@@ -68,10 +68,7 @@ pub fn relief(heights: &[f64], columns: usize, width: f64, base: f64, raise: f64
         .chain((1..columns).rev().map(|column| top(column, 0)))
         .collect();
     for (&from, &to) in rim.iter().zip(rim.iter().cycle().skip(1)) {
-        triangles.extend([
-            [from, from + under, to + under],
-            [from, to + under, to],
-        ]);
+        triangles.extend([[from, from + under, to + under], [from, to + under, to]]);
     }
     Mesh::new(positions, triangles)
 }

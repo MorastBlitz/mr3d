@@ -61,8 +61,9 @@ impl Carrier {
         }
     }
 
-    /// The surface point for a pattern point, and the direction outward.
-    fn place(&self, at: DVec2) -> (DVec3, DVec3) {
+    /// The surface point for a pattern point, the direction outward, and
+    /// whether there is any surface there.
+    fn place(&self, at: DVec2) -> (DVec3, DVec3, bool) {
         let (sin, cos) = self.how.angle.to_radians().sin_cos();
         let at = DVec2::new(at.x * cos - at.y * sin, at.x * sin + at.y * cos) * self.how.size;
         let anchor = self.how.anchor;
@@ -104,8 +105,8 @@ impl Carrier {
 
         let origin = base + out * self.far;
         match self.surface.raycast(origin, -out) {
-            Some((distance, _)) => (origin - out * distance, out),
-            None => (base, out),
+            Some((distance, _)) => (origin - out * distance, out, true),
+            None => (base, out, false),
         }
     }
 }
@@ -194,14 +195,16 @@ pub fn emboss(
             continue;
         }
         let flat = slab.refine_to_length(detail(how.size))?.to_mesh()?;
-        let positions = flat
-            .positions()
-            .iter()
-            .map(|point| {
-                let (surface, out) = carrier.place(point.truncate() / how.size);
-                surface + out * (low + point.z)
-            })
-            .collect();
+        let mut positions = Vec::with_capacity(flat.vertex_count());
+        for point in flat.positions() {
+            let (surface, out, found) = carrier.place(point.truncate() / how.size);
+            if !found {
+                return Err(GbError::OperationFailed(
+                    "the pattern reaches past the body".to_owned(),
+                ));
+            }
+            positions.push(surface + out * (low + point.z));
+        }
         let bent = Solid::from_mesh(&Mesh::new(positions, flat.triangles().to_vec())?)?;
         result = if how.raised {
             Solid::union(&result, &bent)?
@@ -281,7 +284,11 @@ mod tests {
     #[test]
     fn the_cylindrical_projection_wraps_around_a_cylinder() {
         let body = cylinder(10.0, 30.0, 256);
-        let how = settings(Projection::Cylindrical, DVec3::new(0.0, -10.0, 0.0), -DVec3::Y);
+        let how = settings(
+            Projection::Cylindrical,
+            DVec3::new(0.0, -10.0, 0.0),
+            -DVec3::Y,
+        );
         // A shell segment: a little more than the flat area times the height.
         near(gained(&body, Shape::Square, &how), 36.0 * 1.05, 0.6);
     }
@@ -289,7 +296,11 @@ mod tests {
     #[test]
     fn the_spherical_projection_follows_a_ball() {
         let body = sphere(15.0, 128, 64);
-        let how = settings(Projection::Spherical, DVec3::new(0.0, -15.0, 0.0), -DVec3::Y);
+        let how = settings(
+            Projection::Spherical,
+            DVec3::new(0.0, -15.0, 0.0),
+            -DVec3::Y,
+        );
         near(gained(&body, Shape::Square, &how), 36.0 * 1.07, 2.0);
     }
 
@@ -304,10 +315,17 @@ mod tests {
     }
 
     #[test]
+    fn a_pattern_hanging_over_an_edge_is_refused() {
+        let (body, mut how) = front();
+        how.anchor = DVec3::new(9.0, -10.0, 0.0);
+        let found = emboss(&body, &Shape::Square.contours(), &how, &Progress::silent());
+        assert!(found.is_err());
+    }
+
+    #[test]
     fn a_ray_reports_point_and_outward_normal() {
         let body = cube(DVec3::splat(20.0));
-        let (point, normal) =
-            raycast(&body, DVec3::new(1.0, -50.0, 2.0), DVec3::Y).expect("hit");
+        let (point, normal) = raycast(&body, DVec3::new(1.0, -50.0, 2.0), DVec3::Y).expect("hit");
         assert!((point - DVec3::new(1.0, -10.0, 2.0)).length() < 1e-9);
         assert!((normal + DVec3::Y).length() < 1e-9);
     }

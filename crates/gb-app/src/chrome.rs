@@ -152,6 +152,10 @@ impl SolidBuilder {
                 if tool(ui, Icon::Add, "Datei", "Datei", true, false).clicked() {
                     self.add_dialog();
                 }
+                let name = "Relief aus Bild";
+                if tool(ui, Icon::Relief, "Relief", name, true, false).clicked() {
+                    self.open_relief();
+                }
                 ui.separator();
                 for (icon, primitive) in [
                     (Icon::Cube, Primitive::Cube),
@@ -293,6 +297,10 @@ impl SolidBuilder {
                     if tool(ui, icon, label, label, any, false).clicked() {
                         self.open_tool(settings);
                     }
+                }
+                let stamping = self.stamp.is_some();
+                if tool(ui, Icon::Stamp, "Prägen", "Prägen", any, stamping).clicked() {
+                    self.open_stamp();
                 }
                 if !any {
                     ui.weak("Erst ein Objekt wählen.");

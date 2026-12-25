@@ -40,10 +40,7 @@ fn star(points: u32, inner: f64) -> Vec<DVec2> {
     (0..points * 2)
         .map(|step| {
             let radius = if step % 2 == 0 { 1.0 } else { inner };
-            polar(
-                PI / 2.0 + f64::from(step) / f64::from(points) * PI,
-                radius,
-            )
+            polar(PI / 2.0 + f64::from(step) / f64::from(points) * PI, radius)
         })
         .collect()
 }
@@ -156,9 +153,8 @@ impl Shape {
             }
             Self::Moon => {
                 // The left of a circle, closed by a flatter arc.
-                let outer = (0..=32).map(|step| {
-                    polar(PI / 3.0 + f64::from(step) / 32.0 * PI * 4.0 / 3.0, 0.5)
-                });
+                let outer = (0..=32)
+                    .map(|step| polar(PI / 3.0 + f64::from(step) / 32.0 * PI * 4.0 / 3.0, 0.5));
                 let tip = polar(PI / 3.0, 0.5);
                 let middle = DVec2::new(0.5, 0.0);
                 let radius = tip.distance(middle);
