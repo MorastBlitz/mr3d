@@ -90,6 +90,7 @@ pub struct DrawInstance {
 pub struct RenderSettings {
     pub show_grid: bool,
     pub background: [f32; 3],
+    pub grid_color: [f32; 4],
 }
 
 impl Default for RenderSettings {
@@ -97,6 +98,7 @@ impl Default for RenderSettings {
         Self {
             show_grid: true,
             background: [0.05, 0.06, 0.08],
+            grid_color: GRID_COLOR,
         }
     }
 }
@@ -413,7 +415,7 @@ impl SceneRenderer {
         // Slot 0 is reserved for the grid, which is drawn with the line pipeline.
         data.push(InstanceRaw {
             model: DMat4::IDENTITY.as_mat4().to_cols_array_2d(),
-            color: GRID_COLOR,
+            color: self.settings.grid_color,
             id: NO_ID,
         });
 

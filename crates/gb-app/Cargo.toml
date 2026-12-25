@@ -26,3 +26,6 @@ pollster = "1.0"
 # For the gizmo's own projection maths; same version gb-view uses.
 glam = "0.34"
 rfd = "0.17.2"
+
+[target."cfg(windows)".dependencies]
+windows-registry = "0.101.0"

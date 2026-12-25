@@ -49,11 +49,14 @@ fn fs_surface(in: VertexOut) -> @location(0) vec4<f32> {
     let to_eye = normalize(globals.camera_position.xyz - in.world_position);
 
     let diffuse = max(dot(normal, light), 0.0);
+    // A weak second light at the viewer: without it every face turned away
+    // from the key light collapses into the same near-black.
+    let fill = max(dot(normal, to_eye), 0.0);
     let half_vector = normalize(light + to_eye);
     let specular = pow(max(dot(normal, half_vector), 0.0), 48.0);
 
-    let ambient = vec3<f32>(0.18, 0.20, 0.24);
-    let color = ambient + in.color.rgb * diffuse + vec3<f32>(specular) * 0.25;
+    let color = in.color.rgb * (0.16 + 0.55 * diffuse + 0.45 * fill)
+        + vec3<f32>(specular) * 0.12;
     return vec4<f32>(color, 1.0);
 }
 

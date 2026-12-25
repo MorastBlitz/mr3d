@@ -24,8 +24,10 @@ use gb_core::{DMat4, DVec3, EntityId, Progress};
 use gb_doc::{Body, Document, Placement, Snapshot};
 use gb_view::{Camera, DrawInstance, MeshHandle, SceneRenderer};
 
+mod chrome;
 mod files;
 mod gizmo;
+mod icons;
 mod style;
 
 use gizmo::{Axis, ScreenGizmo};
@@ -36,13 +38,6 @@ use gizmo::{Axis, ScreenGizmo};
 /// impossible to hit a round number. One millimetre matches the precision the
 /// numeric fields offer.
 const SNAP_MM: f64 = 1.0;
-
-/// Width of the left tool rail, in points.
-const RAIL_WIDTH: f32 = 104.0;
-/// Width of the right inspector, in points.
-const INSPECTOR_WIDTH: f32 = 240.0;
-/// Height kept free for the status strip below the viewport.
-const STATUS_HEIGHT: f32 = 76.0;
 
 /// An axis drag in progress.
 ///
@@ -66,6 +61,9 @@ struct GroundDrag {
     /// keeps its internal arrangement.
     bases: Vec<(EntityId, DVec3)>,
 }
+
+/// Width of the object list, in points.
+const OBJECT_LIST_WIDTH: f32 = 190.0;
 
 /// How far a duplicate is offset, in millimetres, so it cannot hide behind the
 /// original.
@@ -91,38 +89,9 @@ struct ScaleDrag {
     bases: Vec<(EntityId, Placement)>,
 }
 
-/// UI strings, gathered so a later localisation pass has one place to look.
+/// Strings shared between modules.
 mod strings {
     pub const TITLE: &str = "Solid Builder";
-    pub const PRIMITIVES: &str = "Körper hinzufügen";
-    pub const CUBE: &str = "Würfel";
-    pub const CYLINDER: &str = "Zylinder";
-    pub const SPHERE: &str = "Kugel";
-    pub const CONE: &str = "Kegel";
-    pub const TORUS: &str = "Torus";
-    pub const PYRAMID: &str = "Pyramide";
-    pub const WEDGE: &str = "Keil";
-    pub const BOOLEANS: &str = "Boolesche Operation (2 Körper wählen)";
-    pub const UNION: &str = "Vereinigen";
-    pub const SUBTRACT: &str = "Abziehen";
-    pub const INTERSECT: &str = "Schnitt";
-    pub const BODIES: &str = "Körper";
-    pub const POSITION: &str = "Position (mm)";
-    pub const ROTATION: &str = "Drehung (Grad)";
-    pub const SCALE: &str = "Größe (Faktor)";
-    pub const DELETE: &str = "Löschen";
-    pub const DUPLICATE: &str = "Duplizieren";
-    pub const REPAIR: &str = "Reparieren";
-    pub const FRAME: &str = "Einpassen";
-    pub const EXPORT: &str = "STL exportieren";
-    pub const ADD: &str = "Hinzufügen";
-    pub const SAVE: &str = "Speichern";
-    pub const SAVE_AS: &str = "Speichern unter";
-    pub const INFO: &str = "Modellinfo";
-    pub const NEW: &str = "Neu";
-    pub const OPEN: &str = "Öffnen";
-    pub const UNDO: &str = "Rückgängig";
-    pub const REDO: &str = "Wiederholen";
     #[cfg(target_os = "macos")]
     pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · ⌫ löschen · ⌘D duplizieren";
     #[cfg(not(target_os = "macos"))]
@@ -139,6 +108,20 @@ enum Primitive {
     Torus,
     Pyramid,
     Wedge,
+}
+
+impl Primitive {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Cube => "Würfel",
+            Self::Cylinder => "Zylinder",
+            Self::Sphere => "Kugel",
+            Self::Cone => "Kegel",
+            Self::Torus => "Ring",
+            Self::Pyramid => "Pyramide",
+            Self::Wedge => "Keil",
+        }
+    }
 }
 
 fn main() -> eframe::Result<()> {
@@ -200,6 +183,9 @@ struct SolidBuilder {
     title: String,
     close_confirmed: bool,
     show_info: bool,
+    tab: chrome::Tab,
+    mode: chrome::Mode,
+    show_grid: bool,
 }
 
 impl SolidBuilder {
@@ -210,6 +196,12 @@ impl SolidBuilder {
         );
 
         style::apply(&creation_context.egui_ctx);
+        // Follows the system; the variable exists to check both looks.
+        match std::env::var("SOLID_BUILDER_THEME").as_deref() {
+            Ok("light") => creation_context.egui_ctx.set_theme(egui::Theme::Light),
+            Ok("dark") => creation_context.egui_ctx.set_theme(egui::Theme::Dark),
+            _ => {}
+        }
 
         let mut app = Self {
             document: Document::new(),
@@ -230,6 +222,9 @@ impl SolidBuilder {
             title: String::new(),
             close_confirmed: false,
             show_info: false,
+            tab: chrome::Tab::default(),
+            mode: chrome::Mode::default(),
+            show_grid: true,
         };
 
         // A coaxial cube and cylinder, so the very first click on "Abziehen"
@@ -248,17 +243,15 @@ impl SolidBuilder {
     }
 
     fn add_primitive(&mut self, primitive: Primitive) {
-        let (name, mesh) = match primitive {
-            Primitive::Cube => (strings::CUBE, gb_kernel::cube(DVec3::splat(40.0))),
-            Primitive::Cylinder => (strings::CYLINDER, gb_kernel::cylinder(7.0, 60.0, 96)),
-            Primitive::Sphere => (strings::SPHERE, gb_kernel::sphere(20.0, 64, 32)),
-            Primitive::Cone => (strings::CONE, gb_kernel::cone(18.0, 0.0, 45.0, 64)),
-            Primitive::Torus => (strings::TORUS, gb_kernel::torus(24.0, 8.0, 96, 48)),
-            Primitive::Pyramid => (strings::PYRAMID, gb_kernel::pyramid(40.0, 45.0)),
-            Primitive::Wedge => (
-                strings::WEDGE,
-                gb_kernel::wedge(DVec3::new(40.0, 30.0, 25.0)),
-            ),
+        let name = primitive.label();
+        let mesh = match primitive {
+            Primitive::Cube => gb_kernel::cube(DVec3::splat(40.0)),
+            Primitive::Cylinder => gb_kernel::cylinder(7.0, 60.0, 96),
+            Primitive::Sphere => gb_kernel::sphere(20.0, 64, 32),
+            Primitive::Cone => gb_kernel::cone(18.0, 0.0, 45.0, 64),
+            Primitive::Torus => gb_kernel::torus(24.0, 8.0, 96, 48),
+            Primitive::Pyramid => gb_kernel::pyramid(40.0, 45.0),
+            Primitive::Wedge => gb_kernel::wedge(DVec3::new(40.0, 30.0, 25.0)),
         };
 
         self.document
@@ -514,7 +507,7 @@ impl SolidBuilder {
                     // Selection is a colour change on the instance, so picking
                     // it does not touch a single vertex buffer.
                     color: if document.is_selected(body.id) {
-                        [0.95, 0.76, 0.32]
+                        [0.95, 0.62, 0.18]
                     } else {
                         body.color
                     },
@@ -523,191 +516,6 @@ impl SolidBuilder {
             scene.set_instances(device, queue, &instances);
             *instances_dirty = false;
         }
-    }
-
-    /// Right-hand inspector: what the document contains and where it sits.
-    fn inspector(&mut self, ui: &mut egui::Ui) {
-        ui.heading(strings::BODIES);
-        ui.add_space(4.0);
-
-        let shift_held = ui.input(|input| input.modifiers.shift);
-        let mut clicked = None;
-        for body in self.document.bodies() {
-            let selected = self.document.is_selected(body.id);
-            let label = format!("{}  ({} Dreiecke)", body.name, body.mesh.triangle_count());
-            if ui.selectable_label(selected, label).clicked() {
-                clicked = Some(body.id);
-            }
-        }
-        if let Some(id) = clicked {
-            if shift_held {
-                self.document.toggle_selection(id);
-            } else {
-                self.document.select_only(id);
-            }
-            self.instances_dirty = true;
-        }
-
-        if self.document.bodies().is_empty() {
-            ui.weak("noch keine Körper");
-        }
-
-        self.position_editor(ui);
-
-        ui.separator();
-        ui.label(format!(
-            "Dreiecke gesamt: {}",
-            self.document.triangle_count()
-        ));
-        if let Some((width, height)) = self.renderer.as_ref().and_then(SceneRenderer::size) {
-            ui.weak(format!("Viewport: {width} x {height} px"));
-        }
-    }
-
-    /// Left vertical tool rail: the 3D Builder equivalent of its tab strip.
-    ///
-    /// Buttons are grouped by intent — create, combine, remove — because that is
-    /// the order a model is actually built in, not the order the kernel happens
-    /// to expose.
-    fn tool_rail(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(4.0);
-        ui.label(egui::RichText::new(strings::PRIMITIVES).strong());
-
-        for (label, primitive) in [
-            (strings::CUBE, Primitive::Cube),
-            (strings::CYLINDER, Primitive::Cylinder),
-            (strings::SPHERE, Primitive::Sphere),
-            (strings::CONE, Primitive::Cone),
-            (strings::TORUS, Primitive::Torus),
-            (strings::PYRAMID, Primitive::Pyramid),
-            (strings::WEDGE, Primitive::Wedge),
-        ] {
-            if ui
-                .add_sized([RAIL_WIDTH - 12.0, 26.0], egui::Button::new(label))
-                .clicked()
-            {
-                self.add_primitive(primitive);
-            }
-        }
-
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(strings::BOOLEANS).strong());
-        ui.weak("2 Körper wählen");
-
-        for (label, operation) in [
-            (strings::UNION, gb_kernel::Operation::Union),
-            (strings::SUBTRACT, gb_kernel::Operation::Difference),
-            (strings::INTERSECT, gb_kernel::Operation::Intersection),
-        ] {
-            if ui
-                .add_sized([RAIL_WIDTH - 12.0, 26.0], egui::Button::new(label))
-                .clicked()
-            {
-                self.apply_boolean(operation);
-            }
-        }
-
-        ui.add_space(12.0);
-        if ui
-            .add_sized(
-                [RAIL_WIDTH - 12.0, 26.0],
-                egui::Button::new(strings::REPAIR),
-            )
-            .clicked()
-        {
-            self.repair_selected();
-        }
-        if ui
-            .add_sized(
-                [RAIL_WIDTH - 12.0, 26.0],
-                egui::Button::new(strings::DUPLICATE),
-            )
-            .clicked()
-        {
-            self.duplicate_selected();
-        }
-        if ui
-            .add_sized(
-                [RAIL_WIDTH - 12.0, 26.0],
-                egui::Button::new(strings::DELETE),
-            )
-            .clicked()
-        {
-            self.delete_selected();
-        }
-    }
-
-    /// Top action bar: file and history actions.
-    fn action_bar(&mut self, ui: &mut egui::Ui) {
-        style::card().show(ui, |ui| {
-            // A card only grows to its content; the bar spans the window.
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(strings::TITLE).heading().strong());
-                ui.separator();
-
-                if ui.button(strings::NEW).clicked() {
-                    self.new_scene();
-                }
-                if ui.button(strings::OPEN).clicked() {
-                    self.open_dialog();
-                }
-                if ui.button(strings::ADD).clicked() {
-                    self.add_dialog();
-                }
-                if ui.button(strings::SAVE).clicked() {
-                    self.save();
-                }
-                if ui.button(strings::SAVE_AS).clicked() {
-                    self.save_as();
-                }
-                if ui.button(strings::EXPORT).clicked() {
-                    self.export_stl();
-                }
-
-                ui.separator();
-
-                let undo_label = match self.document.next_undo_description() {
-                    Some(description) => format!("Rückgängig: {description}"),
-                    None => strings::UNDO.to_owned(),
-                };
-                if ui
-                    .add_enabled(self.document.can_undo(), egui::Button::new(undo_label))
-                    .clicked()
-                {
-                    self.undo();
-                }
-                if ui
-                    .add_enabled(self.document.can_redo(), egui::Button::new(strings::REDO))
-                    .clicked()
-                {
-                    self.redo();
-                }
-
-                ui.separator();
-                if ui.button(strings::FRAME).clicked() {
-                    self.camera.frame(&self.document.bounds());
-                }
-                if ui.button(strings::INFO).clicked() {
-                    self.show_info = !self.show_info;
-                }
-            });
-        });
-    }
-
-    /// Bottom strip: the last message plus the numbers worth glancing at.
-    fn status_strip(&mut self, ui: &mut egui::Ui) {
-        style::card().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(&self.status);
-            ui.horizontal(|ui| {
-                ui.weak(format!("{:.2} ms", self.last_draw_ms));
-                ui.separator();
-                ui.add(
-                    egui::Label::new(egui::RichText::new(strings::HINT).small().weak()).truncate(),
-                );
-            });
-        });
     }
 
     /// The gizmo for the current selection, projected into the viewport.
@@ -847,58 +655,6 @@ impl SolidBuilder {
                 self.status = format!("Wiederholt: {description}");
             }
             None => self.status = "Nichts zu wiederholen".to_owned(),
-        }
-    }
-
-    /// Numeric placement of the selected body: position, rotation and size.
-    ///
-    /// The gizmo only translates, so a body never leaves this editor's reach:
-    /// rotation and scale are typed here and both paths write through
-    /// [`gb_doc::Body::set_placement`], which keeps the matrix consistent.
-    fn position_editor(&mut self, ui: &mut egui::Ui) {
-        let Some(id) = self.document.selection().first().copied() else {
-            return;
-        };
-        let mut placement = match self.document.get(id) {
-            Some(body) => body.placement(),
-            None => return,
-        };
-
-        ui.label(strings::POSITION);
-        let mut changed = axis_row(ui, &mut placement.translation, 1.0);
-
-        ui.label(strings::ROTATION);
-        changed |= axis_row(ui, &mut placement.rotation_degrees, 1.0);
-
-        ui.horizontal(|ui| {
-            ui.label(strings::SCALE);
-            changed |= ui
-                .add(
-                    egui::DragValue::new(&mut placement.scale)
-                        .speed(0.01)
-                        .range(0.01..=1000.0),
-                )
-                .changed();
-        });
-
-        if changed {
-            // Snapshot once, before the first change of this interaction, so a
-            // whole drag becomes a single undo step instead of one per frame.
-            if self.drag_snapshot.is_none() {
-                self.drag_snapshot = Some(self.document.snapshot());
-            }
-            if let Some(body) = self.document.get_mut(id) {
-                body.set_placement(placement);
-            }
-            self.instances_dirty = true;
-        }
-
-        let interaction_ended =
-            ui.input(|input| input.pointer.any_released() || input.key_released(egui::Key::Enter));
-        if interaction_ended {
-            if let Some(before) = self.drag_snapshot.take() {
-                self.document.commit("Transformieren", before);
-            }
         }
     }
 }
@@ -1169,23 +925,6 @@ impl SolidBuilder {
     }
 }
 
-/// One row of three drag fields, for a vector-valued property.
-fn axis_row(ui: &mut egui::Ui, value: &mut DVec3, speed: f64) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        changed |= ui
-            .add(egui::DragValue::new(&mut value.x).speed(speed))
-            .changed();
-        changed |= ui
-            .add(egui::DragValue::new(&mut value.y).speed(speed))
-            .changed();
-        changed |= ui
-            .add(egui::DragValue::new(&mut value.z).speed(speed))
-            .changed();
-    });
-    changed
-}
-
 impl eframe::App for SolidBuilder {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let Some(render_state) = frame.wgpu_render_state() else {
@@ -1241,40 +980,33 @@ impl eframe::App for SolidBuilder {
             self.instances_dirty = true;
         }
 
-        ui.vertical(|ui| {
-            self.action_bar(ui);
-            ui.separator();
-
-            // The row gets a fixed height: its vertical separators would
-            // otherwise stretch to the window edge and push the status strip out.
-            let row = egui::vec2(
-                ui.available_width(),
-                (ui.available_height() - STATUS_HEIGHT).max(200.0),
-            );
-            let layout = egui::Layout::left_to_right(egui::Align::Min);
-            ui.allocate_ui_with_layout(row, layout, |ui| {
-                ui.set_height(row.y);
-                ui.vertical(|ui| {
-                    ui.set_width(RAIL_WIDTH);
-                    self.tool_rail(ui);
-                });
-
-                ui.separator();
-
+        let colors = style::palette(context.theme());
+        let frame = egui::Frame::new()
+            .fill(colors.surface)
+            .inner_margin(egui::Margin::symmetric(10, 6));
+        egui::Panel::top("header")
+            .frame(frame)
+            .show(ui, |ui| self.header(ui));
+        egui::Panel::bottom("status")
+            .frame(frame)
+            .show(ui, |ui| self.status_line(ui));
+        egui::Panel::right("objects")
+            .frame(frame)
+            .resizable(false)
+            .exact_size(OBJECT_LIST_WIDTH)
+            .show(ui, |ui| self.object_list(ui));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE)
+            .show(ui, |ui| {
                 let available = ui.available_size();
-                // The inspector is laid out after the viewport so it sits on the
-                // right; the viewport therefore has to leave room for it.
-                let viewport_width = (available.x - INSPECTOR_WIDTH - 12.0).max(200.0);
                 let pixels_per_point = context.pixels_per_point();
                 // The render target must match the rect the texture is painted
                 // into, otherwise the projection is stretched horizontally.
-                let width = ((viewport_width * pixels_per_point) as u32).max(1);
+                let width = ((available.x * pixels_per_point) as u32).max(1);
                 let height = ((available.y * pixels_per_point) as u32).max(1);
 
-                let (rect, response) = ui.allocate_exact_size(
-                    egui::vec2(viewport_width, available.y),
-                    egui::Sense::click_and_drag(),
-                );
+                let (rect, response) =
+                    ui.allocate_exact_size(available, egui::Sense::click_and_drag());
 
                 // Corner handles take precedence: resizing with the mouse must
                 // not be stolen by the move gesture.
@@ -1362,6 +1094,10 @@ impl eframe::App for SolidBuilder {
 
                 let started = Instant::now();
                 if let Some(scene) = self.renderer.as_mut() {
+                    let settings = scene.settings_mut();
+                    settings.background = colors.viewport;
+                    settings.grid_color = colors.grid;
+                    settings.show_grid = self.show_grid;
                     scene.render(&device, &queue, width, height, &self.camera);
                 }
                 self.last_draw_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -1394,14 +1130,6 @@ impl eframe::App for SolidBuilder {
                         egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
                         egui::Color32::WHITE,
                     );
-                    // A quiet border ties the viewport to the card language
-                    // without competing with the model.
-                    ui.painter().rect_stroke(
-                        rect,
-                        egui::CornerRadius::same(12),
-                        egui::Stroke::new(1.0, style::ACCENT_SOFT),
-                        egui::StrokeKind::Inside,
-                    );
                 }
 
                 self.paint_gizmo(ui, rect);
@@ -1421,18 +1149,9 @@ impl eframe::App for SolidBuilder {
                     self.instances_dirty = true;
                 }
 
-                ui.separator();
-                ui.vertical(|ui| {
-                    ui.set_width(INSPECTOR_WIDTH);
-                    self.inspector(ui);
-                });
-
+                self.transform_bar(&context, rect);
                 context.request_repaint();
             });
-
-            ui.separator();
-            self.status_strip(ui);
-        });
 
         self.model_info(&context);
         self.window_upkeep(&context);
