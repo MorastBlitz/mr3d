@@ -24,6 +24,8 @@ pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// One unsigned integer per pixel: `0` means "nothing here".
 pub const ID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
+/// Half the side of the grid and the floor, in millimetres.
+const GRID_HALF: f32 = 200.0;
 const GRID_COLOR: [f32; 4] = [0.26, 0.28, 0.32, 1.0];
 /// The grid is scenery, not an object, so it never receives an id.
 const NO_ID: [u32; 4] = [0; 4];
@@ -40,6 +42,7 @@ struct Globals {
     view_proj: [[f32; 4]; 4],
     camera_position: [f32; 4],
     light_direction: [f32; 4],
+    floor: [f32; 4],
 }
 
 #[repr(C)]
@@ -106,6 +109,10 @@ pub struct RenderSettings {
     /// Blend the shading across the facets of curved surfaces. Takes effect
     /// for meshes uploaded afterwards.
     pub smooth: bool,
+    /// Colour of the floor that shadows and reflections lie on.
+    pub floor: [f32; 3],
+    pub shadows: bool,
+    pub reflections: bool,
 }
 
 impl Default for RenderSettings {
@@ -116,6 +123,9 @@ impl Default for RenderSettings {
             grid_color: GRID_COLOR,
             display: Display::Solid,
             smooth: true,
+            floor: [0.08, 0.09, 0.11],
+            shadows: false,
+            reflections: false,
         }
     }
 }
@@ -156,6 +166,10 @@ pub struct SceneRenderer {
 
     grid_buffer: wgpu::Buffer,
     grid_vertex_count: u32,
+    floor_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
+    mirror_pipeline: wgpu::RenderPipeline,
+    floor_buffer: wgpu::Buffer,
 
     settings: RenderSettings,
     targets: Option<Targets>,
@@ -251,7 +265,40 @@ impl SceneRenderer {
             true,
         );
 
-        let grid_vertices = grid::build(200.0, 10.0);
+        let extra = |entry: &str, write_depth: bool| {
+            Self::create_pipeline(
+                device,
+                &pipeline_layout,
+                &shader,
+                &vertex_layouts,
+                entry,
+                COLOR_FORMAT,
+                wgpu::PrimitiveTopology::TriangleList,
+                write_depth,
+            )
+        };
+        let floor_pipeline = extra("fs_floor", false);
+        let shadow_pipeline = extra("fs_shadow", false);
+        let mirror_pipeline = extra("fs_mirror", true);
+        let corner = |x: f32, y: f32| SurfaceVertex {
+            position: [x * GRID_HALF, y * GRID_HALF, 0.0],
+            normal: [0.0, 0.0, 1.0],
+        };
+        let floor = [
+            corner(-1.0, -1.0),
+            corner(1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, -1.0),
+            corner(1.0, 1.0),
+            corner(-1.0, 1.0),
+        ];
+        let floor_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("floor"),
+            contents: bytemuck::cast_slice(&floor),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
+        let grid_vertices = grid::build(GRID_HALF, 10.0);
         let grid_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("grid"),
             contents: bytemuck::cast_slice(&grid_vertices),
@@ -280,6 +327,10 @@ impl SceneRenderer {
             draw_meshes: Vec::new(),
             grid_buffer,
             grid_vertex_count: grid_vertices.len() as u32,
+            floor_pipeline,
+            shadow_pipeline,
+            mirror_pipeline,
+            floor_buffer,
             settings: RenderSettings::default(),
             targets: None,
         }
@@ -301,7 +352,11 @@ impl SceneRenderer {
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some("vs_main"),
+                entry_point: Some(match fragment_entry {
+                    "fs_shadow" => "vs_shadow",
+                    "fs_mirror" => "vs_mirror",
+                    _ => "vs_main",
+                }),
                 compilation_options: Default::default(),
                 buffers: &[
                     Some(vertex_layouts[0].clone()),
@@ -315,14 +370,14 @@ impl SceneRenderer {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
                     // Only the see-through surfaces mix with what is there.
-                    blend: (fragment_entry == "fs_xray")
+                    blend: matches!(fragment_entry, "fs_xray" | "fs_mirror")
                         .then_some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
             primitive: wgpu::PrimitiveState {
                 topology,
-                cull_mode: None,
+                cull_mode: (fragment_entry == "fs_mirror").then_some(wgpu::Face::Front),
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -528,6 +583,12 @@ impl SceneRenderer {
             // Fixed key light from the upper left; directional lighting that
             // follows the camera makes shape judgement harder.
             light_direction: [-0.42, 0.78, 0.46, 0.0],
+            floor: [
+                self.settings.floor[0],
+                self.settings.floor[1],
+                self.settings.floor[2],
+                1.0,
+            ],
         };
         queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
 
@@ -536,10 +597,17 @@ impl SceneRenderer {
             label: Some("scene encoder"),
         });
 
-        // Pass 1: what the user sees.
-        {
+        // Floor effects only make sense for solid bodies seen from above.
+        let solid = self.settings.display == Display::Solid && eye.z > 0.0;
+        let shadows = self.settings.shadows && solid;
+        let reflections = self.settings.reflections && solid;
+        let floor = shadows || reflections;
+
+        // Pass 0: what lies on the floor. It has its own depth, because a
+        // reflection sits below the floor and must not hide anything later.
+        if floor {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("scene pass"),
+                label: Some("floor pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &targets.color_view,
                     depth_slice: None,
@@ -551,6 +619,57 @@ impl SceneRenderer {
                             b: background[2] as f64,
                             a: 1.0,
                         }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &self.globals_bind_group, &[]);
+            pass.set_pipeline(&self.floor_pipeline);
+            pass.set_vertex_buffer(0, self.floor_buffer.slice(..));
+            pass.set_vertex_buffer(1, self.instance_buffer.slice(0..INSTANCE_STRIDE));
+            pass.draw(0..6, 0..1);
+
+            if shadows {
+                pass.set_pipeline(&self.shadow_pipeline);
+                self.draw_bodies(&mut pass, false);
+            }
+            if reflections {
+                pass.set_pipeline(&self.mirror_pipeline);
+                self.draw_bodies(&mut pass, false);
+            }
+        }
+
+        // Pass 1: what the user sees.
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("scene pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.color_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        // Keeps the floor drawn before, if there is one.
+                        load: if floor {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(wgpu::Color {
+                                r: background[0] as f64,
+                                g: background[1] as f64,
+                                b: background[2] as f64,
+                                a: 1.0,
+                            })
+                        },
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -582,28 +701,7 @@ impl SceneRenderer {
                 Display::Wireframe => &self.line_pipeline,
                 Display::XRay => &self.xray_pipeline,
             });
-            for (index, handle) in self.draw_meshes.iter().enumerate() {
-                let Some(buffers) = self.meshes.get(handle.0).and_then(Option::as_ref) else {
-                    continue;
-                };
-                if buffers.index_count == 0 {
-                    continue;
-                }
-
-                let offset = (index as u64 + 1) * INSTANCE_STRIDE;
-                pass.set_vertex_buffer(0, buffers.vertex.slice(..));
-                pass.set_vertex_buffer(
-                    1,
-                    self.instance_buffer.slice(offset..offset + INSTANCE_STRIDE),
-                );
-                let (indices, count) = if display == Display::Wireframe {
-                    (&buffers.edges, buffers.edge_count)
-                } else {
-                    (&buffers.index, buffers.index_count)
-                };
-                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..count, 0, 0..1);
-            }
+            self.draw_bodies(&mut pass, display == Display::Wireframe);
         }
 
         // Pass 2: the id target that picking reads back. Depth test decides
@@ -636,26 +734,36 @@ impl SceneRenderer {
             pass.set_bind_group(0, &self.globals_bind_group, &[]);
             pass.set_pipeline(&self.id_pipeline);
 
-            for (index, handle) in self.draw_meshes.iter().enumerate() {
-                let Some(buffers) = self.meshes.get(handle.0).and_then(Option::as_ref) else {
-                    continue;
-                };
-                if buffers.index_count == 0 {
-                    continue;
-                }
-
-                let offset = (index as u64 + 1) * INSTANCE_STRIDE;
-                pass.set_vertex_buffer(0, buffers.vertex.slice(..));
-                pass.set_vertex_buffer(
-                    1,
-                    self.instance_buffer.slice(offset..offset + INSTANCE_STRIDE),
-                );
-                pass.set_index_buffer(buffers.index.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..buffers.index_count, 0, 0..1);
-            }
+            self.draw_bodies(&mut pass, false);
         }
 
         queue.submit([encoder.finish()]);
+    }
+
+    /// Draws every body with the current pipeline: its triangles, or its edges.
+    fn draw_bodies(&self, pass: &mut wgpu::RenderPass<'_>, edges: bool) {
+        for (index, handle) in self.draw_meshes.iter().enumerate() {
+            let Some(buffers) = self.meshes.get(handle.0).and_then(Option::as_ref) else {
+                continue;
+            };
+            if buffers.index_count == 0 {
+                continue;
+            }
+
+            let offset = (index as u64 + 1) * INSTANCE_STRIDE;
+            pass.set_vertex_buffer(0, buffers.vertex.slice(..));
+            pass.set_vertex_buffer(
+                1,
+                self.instance_buffer.slice(offset..offset + INSTANCE_STRIDE),
+            );
+            let (indices, count) = if edges {
+                (&buffers.edges, buffers.edge_count)
+            } else {
+                (&buffers.index, buffers.index_count)
+            };
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..count, 0, 0..1);
+        }
     }
 
     /// Reads back the object under one viewport pixel.

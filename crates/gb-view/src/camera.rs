@@ -46,7 +46,8 @@ impl Camera {
         }
         self.target = bounds.center().as_vec3();
         let radius = (bounds.diagonal() * 0.5) as f32;
-        self.distance = (radius * 2.5).max(1.0);
+        // Room enough that the corners nearest to the eye stay in the picture.
+        self.distance = (radius * 3.4).max(1.0);
     }
 
     /// Right-handed look-at matrix: the camera looks down its own `-Z`.

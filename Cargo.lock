@@ -810,6 +810,7 @@ dependencies = [
  "bytemuck",
  "gb-core",
  "glam",
+ "naga",
  "wgpu",
 ]
 

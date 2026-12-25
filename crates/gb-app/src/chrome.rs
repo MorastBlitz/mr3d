@@ -323,6 +323,13 @@ impl SolidBuilder {
                         self.display = if on { Display::Solid } else { display };
                     }
                 }
+                if tool(ui, Icon::Shadow, "Schatten", "Schatten", true, self.shadows).clicked() {
+                    self.shadows = !self.shadows;
+                }
+                let name = "Spiegelung";
+                if tool(ui, Icon::Reflection, name, name, true, self.reflections).clicked() {
+                    self.reflections = !self.reflections;
+                }
                 let name = "Gerundete Flächen glatt darstellen";
                 if tool(
                     ui,

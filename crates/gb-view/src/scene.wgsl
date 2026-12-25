@@ -2,6 +2,7 @@ struct Globals {
     view_proj: mat4x4<f32>,
     camera_position: vec4<f32>,
     light_direction: vec4<f32>,
+    floor_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -28,8 +29,8 @@ struct VertexOut {
     @location(3) @interpolate(flat) object_id: u32,
 };
 
-@vertex
-fn vs_main(in: VertexIn) -> VertexOut {
+// Entry points cannot call each other, so the shared part is a plain function.
+fn transform(in: VertexIn) -> VertexOut {
     let model = mat4x4<f32>(in.model_0, in.model_1, in.model_2, in.model_3);
     let world = model * vec4<f32>(in.position, 1.0);
 
@@ -42,8 +43,64 @@ fn vs_main(in: VertexIn) -> VertexOut {
     return out;
 }
 
+@vertex
+fn vs_main(in: VertexIn) -> VertexOut {
+    return transform(in);
+}
+
+// The body pressed flat onto the floor along a fairly steep light, so the
+// shadow stays close to what casts it.
+const SHADOW_LIGHT = vec3<f32>(-0.45, 0.55, 0.75);
+
+@vertex
+fn vs_shadow(in: VertexIn) -> VertexOut {
+    var out = transform(in);
+    let flat_position = out.world_position - SHADOW_LIGHT * (out.world_position.z / SHADOW_LIGHT.z);
+    out.clip_position = globals.view_proj * vec4<f32>(flat_position, 1.0);
+    return out;
+}
+
+// The body upside down below the floor. Lighting keeps the true position, so
+// the reflection shows the same shades as the body.
+@vertex
+fn vs_mirror(in: VertexIn) -> VertexOut {
+    var out = transform(in);
+    let mirrored = out.world_position * vec3<f32>(1.0, 1.0, -1.0);
+    out.clip_position = globals.view_proj * vec4<f32>(mirrored, 1.0);
+    return out;
+}
+
+@fragment
+fn fs_floor(in: VertexOut) -> @location(0) vec4<f32> {
+    return globals.floor_color;
+}
+
+// Opaque, so that overlapping triangles do not darken each other.
+@fragment
+fn fs_shadow(in: VertexOut) -> @location(0) vec4<f32> {
+    // What is below the floor casts nothing onto it.
+    if in.world_position.z < -0.001 {
+        discard;
+    }
+    return vec4<f32>(globals.floor_color.rgb * 0.5, 1.0);
+}
+
+@fragment
+fn fs_mirror(in: VertexOut) -> @location(0) vec4<f32> {
+    if in.world_position.z < -0.001 {
+        discard;
+    }
+    let lit = shade(in);
+    // Fades with height, as on a satin surface.
+    return vec4<f32>(lit.rgb, 0.28 * exp(-max(in.world_position.z, 0.0) / 60.0));
+}
+
 @fragment
 fn fs_surface(in: VertexOut) -> @location(0) vec4<f32> {
+    return shade(in);
+}
+
+fn shade(in: VertexOut) -> vec4<f32> {
     let normal = normalize(in.normal);
     let light = normalize(globals.light_direction.xyz);
     let to_eye = normalize(globals.camera_position.xyz - in.world_position);

@@ -26,6 +26,8 @@ pub struct Palette {
     /// Viewport colours in linear light, as the renderer wants them.
     pub viewport: [f32; 3],
     pub grid: [f32; 4],
+    /// Lighter or darker than the background, so a shadow shows on it.
+    pub floor: [f32; 3],
 }
 
 pub const DARK: Palette = Palette {
@@ -36,7 +38,8 @@ pub const DARK: Palette = Palette {
     text: Color32::from_rgb(0xee, 0xef, 0xf0),
     text_weak: Color32::from_rgb(0xa3, 0xa8, 0xad),
     viewport: [0.016, 0.018, 0.021],
-    grid: [0.07, 0.075, 0.085, 1.0],
+    grid: [0.11, 0.118, 0.133, 1.0],
+    floor: [0.052, 0.058, 0.068],
 };
 
 pub const LIGHT: Palette = Palette {
@@ -48,6 +51,7 @@ pub const LIGHT: Palette = Palette {
     text_weak: Color32::from_rgb(0x66, 0x6b, 0x72),
     viewport: [0.72, 0.74, 0.77],
     grid: [0.55, 0.57, 0.61, 1.0],
+    floor: [0.76, 0.78, 0.81],
 };
 
 pub fn palette(theme: Theme) -> &'static Palette {

@@ -13,3 +13,7 @@ bytemuck = { version = "1.25", features = ["derive"] }
 glam = "0.34"
 # Must stay on the same major version as eframe's wgpu re-export in gb-app.
 wgpu = "30.0"
+
+[dev-dependencies]
+# Checks the shaders, which otherwise only fail when the program starts.
+naga = { version = "30.0", features = ["wgsl-in"] }

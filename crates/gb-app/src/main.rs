@@ -50,6 +50,12 @@ mod strings {
     pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · Alt: ohne Einrasten ziehen · Entf löschen · Strg+D duplizieren · Strg+C, X, V · Strg+A alles wählen";
 }
 
+/// The body lifted so that it rests on the floor.
+fn standing(body: Body) -> Body {
+    let lift = -body.bounds().min.z;
+    body.with_transform(DMat4::from_translation(DVec3::Z * lift))
+}
+
 /// Short name of a unit the interface offers.
 fn unit_label(unit: Unit) -> &'static str {
     match unit {
@@ -171,6 +177,8 @@ struct SolidBuilder {
     relief: Option<stamp::Relief>,
     /// Installed fonts, read when first needed.
     fonts: Option<Vec<gb_io::font::Font>>,
+    shadows: bool,
+    reflections: bool,
 }
 
 impl SolidBuilder {
@@ -222,15 +230,20 @@ impl SolidBuilder {
             stamp: None,
             relief: None,
             fonts: None,
+            shadows: true,
+            reflections: true,
         };
 
         // A coaxial cube and cylinder, so the very first click on "Abziehen"
         // produces something recognisable.
-        let block = app
-            .document
-            .add(Body::new("Würfel", gb_kernel::cube(DVec3::splat(40.0))));
-        app.document
-            .add(Body::new("Zylinder", gb_kernel::cylinder(7.0, 60.0, 96)));
+        let block = app.document.add(standing(Body::new(
+            "Würfel",
+            gb_kernel::cube(DVec3::splat(40.0)),
+        )));
+        app.document.add(standing(Body::new(
+            "Zylinder",
+            gb_kernel::cylinder(7.0, 60.0, 96),
+        )));
         app.document.select_only(block);
         app.saved = app.document.snapshot();
         app.status = "Bereit. Mit Umschalt-Klick mehrere Körper wählen.".to_owned();
@@ -253,7 +266,7 @@ impl SolidBuilder {
 
         self.document
             .edit(format!("{name} hinzufügen"), |document| {
-                let id = document.add(Body::new(name, mesh));
+                let id = document.add(standing(Body::new(name, mesh)));
                 document.select_only(id);
             });
         self.meshes_dirty = true;
@@ -779,6 +792,9 @@ impl eframe::App for SolidBuilder {
                     settings.grid_color = colors.grid;
                     settings.show_grid = self.show_grid;
                     settings.display = self.display;
+                    settings.floor = colors.floor;
+                    settings.shadows = self.shadows;
+                    settings.reflections = self.reflections;
                     scene.render(&device, &queue, width, height, &self.camera);
                 }
                 self.last_draw_ms = started.elapsed().as_secs_f64() * 1000.0;
