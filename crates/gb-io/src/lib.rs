@@ -20,6 +20,8 @@
 pub mod obj;
 pub mod ply;
 pub mod stl;
+pub mod font;
+pub mod picture;
 pub mod threemf;
 pub mod vrml;
 pub mod weld;

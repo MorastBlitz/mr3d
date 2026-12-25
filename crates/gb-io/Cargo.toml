@@ -11,3 +11,6 @@ authors.workspace = true
 gb-core = { path = "../gb-core" }
 quick-xml = "0.41.0"
 zip = "7.3.0"
+# Text and pictures for embossing and reliefs.
+ttf-parser = "0.25"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
