@@ -138,15 +138,10 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    /// Structural comparison, not element-wise mesh comparison.
-    ///
-    /// Meshes are compared by identity because they are immutable: a new mesh
-    /// means an edit happened, and two `Arc`s pointing at the same mesh are by
-    /// definition unchanged. Comparing vertices instead would cost a full mesh
-    /// scan per edit.
-    fn matches(&self, other: &Snapshot) -> bool {
-        self.selection == other.selection
-            && self.bodies.len() == other.bodies.len()
+    /// Whether both states hold the same bodies, whatever is selected. This is
+    /// what decides if there is anything left to save.
+    pub fn same_content(&self, other: &Snapshot) -> bool {
+        self.bodies.len() == other.bodies.len()
             && self.bodies.iter().zip(&other.bodies).all(|(left, right)| {
                 left.id == right.id
                     && left.name == right.name
@@ -154,6 +149,16 @@ impl Snapshot {
                     && left.color == right.color
                     && Arc::ptr_eq(&left.mesh, &right.mesh)
             })
+    }
+
+    /// Structural comparison, not element-wise mesh comparison.
+    ///
+    /// Meshes are compared by identity because they are immutable: a new mesh
+    /// means an edit happened, and two `Arc`s pointing at the same mesh are by
+    /// definition unchanged. Comparing vertices instead would cost a full mesh
+    /// scan per edit.
+    fn matches(&self, other: &Snapshot) -> bool {
+        self.selection == other.selection && self.same_content(other)
     }
 }
 
@@ -630,5 +635,25 @@ mod tests {
 
         assert!(document.is_empty());
         assert!(document.selection().is_empty());
+    }
+
+    #[test]
+    fn same_content_ignores_the_selection_but_sees_moves() {
+        let mut document = Document::new();
+        let id = document.add(block("a", 10.0));
+        let saved = document.snapshot();
+
+        document.select_only(id);
+        assert!(saved.same_content(&document.snapshot()));
+
+        document.edit("verschieben", |document| {
+            if let Some(body) = document.get_mut(id) {
+                body.transform = translated(DVec3::X);
+            }
+        });
+        assert!(!saved.same_content(&document.snapshot()));
+
+        document.undo();
+        assert!(saved.same_content(&document.snapshot()));
     }
 }

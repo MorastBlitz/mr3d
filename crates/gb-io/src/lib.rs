@@ -123,6 +123,37 @@ impl Format {
     }
 }
 
+/// Joins meshes into one, for formats that hold a single solid such as STL.
+pub fn merge(meshes: &[Mesh]) -> Result<Mesh> {
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    for mesh in meshes {
+        let offset = u32::try_from(positions.len())
+            .map_err(|_| GbError::InvalidMesh("too many vertices".to_owned()))?;
+        positions.extend_from_slice(mesh.positions());
+        triangles.extend(
+            mesh.triangles()
+                .iter()
+                .map(|corners| corners.map(|corner| corner + offset)),
+        );
+    }
+    Mesh::new(positions, triangles)
+}
+
+/// Writes a file without ever leaving a half-written one behind: the bytes go
+/// to a neighbour first, which then replaces the target in one step.
+pub fn write_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".part");
+    let part = path.with_file_name(name);
+
+    let result = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
+}
+
 /// Imports any supported format, choosing the reader by extension and magic.
 pub fn import(bytes: &[u8], path: &Path) -> Result<Vec<ImportedObject>> {
     let format = path
@@ -181,6 +212,7 @@ pub fn import(bytes: &[u8], path: &Path) -> Result<Vec<ImportedObject>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gb_core::DVec3;
 
     #[test]
     fn extension_selects_the_reader() {
@@ -230,5 +262,29 @@ mod tests {
         let objects = import(obj, Path::new("model.txt")).expect("sniffed as OBJ");
         assert_eq!(objects.len(), 1);
         assert_eq!(objects[0].mesh.triangle_count(), 1);
+    }
+
+    #[test]
+    fn merging_two_cubes_keeps_every_triangle() {
+        let triangle =
+            Mesh::new(vec![DVec3::ZERO, DVec3::X, DVec3::Y], vec![[0, 1, 2]]).expect("triangle");
+        let merged = merge(&[triangle.clone(), triangle.clone()]).expect("merge");
+
+        assert_eq!(merged.triangle_count(), 2);
+        assert_eq!(merged.triangles()[1], [3, 4, 5]);
+    }
+
+    #[test]
+    fn writing_a_file_replaces_it_and_leaves_nothing_behind() {
+        let folder = std::env::temp_dir().join(format!("gb-io-write-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).expect("folder");
+        let path = folder.join("Teil ü.stl");
+        std::fs::write(&path, b"old").expect("old file");
+
+        write_file(&path, b"new").expect("write");
+
+        assert_eq!(std::fs::read(&path).expect("read"), b"new");
+        assert_eq!(std::fs::read_dir(&folder).expect("list").count(), 1);
+        std::fs::remove_dir_all(&folder).expect("clean up");
     }
 }
