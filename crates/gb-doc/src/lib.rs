@@ -10,8 +10,15 @@
 //! boolean or an export needs it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use gb_core::{Aabb, DMat3, DMat4, DQuat, DVec3, EntityId, EulerRot, Mesh};
+
+/// A group number no other group in this run has.
+pub fn new_group() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
 
 /// One solid in the document.
 #[derive(Clone, Debug)]
@@ -22,6 +29,8 @@ pub struct Body {
     /// Placement in world space. Identity until the user moves it.
     pub transform: DMat4,
     pub color: [f32; 3],
+    /// Bodies with the same number are selected and moved together.
+    pub group: Option<u64>,
 }
 
 impl Body {
@@ -33,6 +42,7 @@ impl Body {
             mesh: Arc::new(mesh),
             transform: DMat4::IDENTITY,
             color: [0.62, 0.66, 0.74],
+            group: None,
         }
     }
 
@@ -67,17 +77,22 @@ impl Body {
     /// The placement split into the parts the UI edits.
     ///
     /// Every transform this application creates is translation × rotation ×
-    /// uniform scale, so the decomposition is exact here. A matrix with shear
-    /// would not round-trip, which is why the UI never produces one.
+    /// scale, with the scale along the body's own axes, so the decomposition is
+    /// exact here. A matrix with shear would not round-trip, which is why the
+    /// UI never produces one.
     pub fn placement(&self) -> Placement {
         let linear = DMat3::from_mat4(self.transform);
-        let scale = linear.x_axis.length();
+        let scale = DVec3::new(
+            linear.x_axis.length(),
+            linear.y_axis.length(),
+            linear.z_axis.length(),
+        );
 
-        let rotation_degrees = if scale > 0.0 {
+        let rotation_degrees = if scale.min_element() > 0.0 {
             let rotation = DQuat::from_mat3(&DMat3::from_cols(
-                linear.x_axis / scale,
-                linear.y_axis / scale,
-                linear.z_axis / scale,
+                linear.x_axis / scale.x,
+                linear.y_axis / scale.y,
+                linear.z_axis / scale.z,
             ));
             let (x, y, z) = rotation.to_euler(EulerRot::XYZ);
             DVec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees())
@@ -95,14 +110,16 @@ impl Body {
     /// Rebuilds the transform from the editable parts.
     pub fn set_placement(&mut self, placement: Placement) {
         let radians = placement.rotation_degrees * (std::f64::consts::PI / 180.0);
-        let scale = if placement.scale > 0.0 {
-            placement.scale
-        } else {
-            1.0
-        };
+        // A zero or negative factor would collapse or mirror the body.
+        let valid = |factor: f64| if factor > 0.0 { factor } else { 1.0 };
+        let scale = DVec3::new(
+            valid(placement.scale.x),
+            valid(placement.scale.y),
+            valid(placement.scale.z),
+        );
 
         self.transform = DMat4::from_scale_rotation_translation(
-            DVec3::splat(scale),
+            scale,
             DQuat::from_euler(EulerRot::XYZ, radians.x, radians.y, radians.z),
             placement.translation,
         );
@@ -116,8 +133,8 @@ pub struct Placement {
     pub translation: DVec3,
     /// XYZ Euler angles in degrees, applied in that order.
     pub rotation_degrees: DVec3,
-    /// Uniform scale factor; `1.0` is the imported size.
-    pub scale: f64,
+    /// Factor along each of the body's own axes; `1.0` is the imported size.
+    pub scale: DVec3,
 }
 
 /// How many edits stay undoable.
@@ -147,6 +164,7 @@ impl Snapshot {
                     && left.name == right.name
                     && left.transform == right.transform
                     && left.color == right.color
+                    && left.group == right.group
                     && Arc::ptr_eq(&left.mesh, &right.mesh)
             })
     }
@@ -271,6 +289,95 @@ impl Document {
             .iter()
             .filter(|body| self.selection.contains(&body.id))
             .collect()
+    }
+
+    /// The ids that belong together with `id`, itself included.
+    fn group_of(&self, id: EntityId) -> Vec<EntityId> {
+        match self.get(id).and_then(|body| body.group) {
+            Some(group) => self
+                .bodies
+                .iter()
+                .filter(|body| body.group == Some(group))
+                .map(|body| body.id)
+                .collect(),
+            None => vec![id],
+        }
+    }
+
+    /// What a click on a body does: select its group, or with `additive` add
+    /// the group to the selection or take it out again.
+    pub fn click(&mut self, id: EntityId, additive: bool) {
+        let group = self.group_of(id);
+        if !additive {
+            self.set_selection(group);
+        } else if self.is_selected(id) {
+            self.selection.retain(|selected| !group.contains(selected));
+        } else {
+            for member in group {
+                if !self.selection.contains(&member) {
+                    self.selection.push(member);
+                }
+            }
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        self.selection = self.bodies.iter().map(|body| body.id).collect();
+    }
+
+    pub fn invert_selection(&mut self) {
+        self.selection = self
+            .bodies
+            .iter()
+            .map(|body| body.id)
+            .filter(|id| !self.selection.contains(id))
+            .collect();
+    }
+
+    /// Makes the selected bodies one group; fewer than two stay as they are.
+    pub fn group_selection(&mut self) {
+        if self.selection.len() < 2 {
+            return;
+        }
+        let group = Some(new_group());
+        for body in &mut self.bodies {
+            if self.selection.contains(&body.id) {
+                body.group = group;
+            }
+        }
+    }
+
+    pub fn ungroup_selection(&mut self) {
+        for body in &mut self.bodies {
+            if self.selection.contains(&body.id) {
+                body.group = None;
+            }
+        }
+    }
+
+    /// Inserts copies and selects them. Groups among the copies stay groups,
+    /// but new ones, so the copies do not stick to their originals.
+    pub fn paste(&mut self, bodies: &[Body]) -> Vec<EntityId> {
+        let mut groups: Vec<(u64, u64)> = Vec::new();
+        let mut ids = Vec::with_capacity(bodies.len());
+        for source in bodies {
+            let mut copy = source.clone();
+            copy.id = EntityId::next();
+            copy.group =
+                source
+                    .group
+                    .map(|old| match groups.iter().find(|(known, _)| *known == old) {
+                        Some((_, fresh)) => *fresh,
+                        None => {
+                            let fresh = new_group();
+                            groups.push((old, fresh));
+                            fresh
+                        }
+                    });
+            ids.push(self.add(copy));
+        }
+        self.selection = ids.clone();
+        ids
     }
 
     /// Bounds of everything in the document.
@@ -576,7 +683,7 @@ mod tests {
 
         assert_eq!(placement.translation, DVec3::ZERO);
         assert_eq!(placement.rotation_degrees, DVec3::ZERO);
-        assert!((placement.scale - 1.0).abs() < 1e-12);
+        assert!((placement.scale - DVec3::ONE).length() < 1e-12);
     }
 
     #[test]
@@ -585,14 +692,14 @@ mod tests {
         body.set_placement(Placement {
             translation: DVec3::new(10.0, -5.0, 2.5),
             rotation_degrees: DVec3::new(0.0, 0.0, 90.0),
-            scale: 2.0,
+            scale: DVec3::splat(2.0),
         });
 
         let placement = body.placement();
         assert!((placement.translation - DVec3::new(10.0, -5.0, 2.5)).length() < 1e-12);
         assert!((placement.rotation_degrees.z - 90.0).abs() < 1e-9);
         assert!(placement.rotation_degrees.x.abs() < 1e-9);
-        assert!((placement.scale - 2.0).abs() < 1e-12);
+        assert!((placement.scale - DVec3::splat(2.0)).length() < 1e-12);
 
         // A cube of 10 scaled by two is 20 wide in world space.
         assert!((body.bounds().size().x - 20.0).abs() < 1e-9);
@@ -604,10 +711,10 @@ mod tests {
         body.set_placement(Placement {
             translation: DVec3::ZERO,
             rotation_degrees: DVec3::ZERO,
-            scale: 0.0,
+            scale: DVec3::ZERO,
         });
 
-        assert!((body.placement().scale - 1.0).abs() < 1e-12);
+        assert!((body.placement().scale - DVec3::ONE).length() < 1e-12);
     }
 
     #[test]
@@ -655,5 +762,85 @@ mod tests {
 
         document.undo();
         assert!(saved.same_content(&document.snapshot()));
+    }
+
+    #[test]
+    fn scale_per_axis_round_trips_on_a_rotated_body() {
+        let mut body = block("a", 10.0);
+        let wanted = Placement {
+            translation: DVec3::new(1.0, 2.0, 3.0),
+            rotation_degrees: DVec3::new(10.0, 20.0, 30.0),
+            scale: DVec3::new(2.0, 0.5, 3.0),
+        };
+        body.set_placement(wanted);
+        let found = body.placement();
+
+        assert!((found.scale - wanted.scale).length() < 1e-9);
+        assert!((found.rotation_degrees - wanted.rotation_degrees).length() < 1e-9);
+        // No shear: the local axes stay at right angles.
+        let x = body.transform.x_axis.truncate();
+        let y = body.transform.y_axis.truncate();
+        assert!(x.dot(y).abs() < 1e-9);
+    }
+
+    fn three() -> (Document, [EntityId; 3]) {
+        let mut document = Document::new();
+        let ids = ["a", "b", "c"].map(|name| document.add(block(name, 10.0)));
+        (document, ids)
+    }
+
+    #[test]
+    fn clicking_a_group_member_selects_the_whole_group() {
+        let (mut document, [a, b, c]) = three();
+        document.set_selection([a, b]);
+        document.group_selection();
+
+        document.click(b, false);
+        assert_eq!(document.selection().len(), 2);
+        document.click(c, true);
+        assert_eq!(document.selection().len(), 3);
+        document.click(a, true);
+        assert_eq!(document.selection(), &[c]);
+
+        document.click(a, false);
+        document.ungroup_selection();
+        document.click(a, false);
+        assert_eq!(document.selection(), &[a]);
+    }
+
+    #[test]
+    fn a_group_needs_two_objects() {
+        let (mut document, [a, ..]) = three();
+        document.select_only(a);
+        document.group_selection();
+        assert_eq!(document.get(a).and_then(|body| body.group), None);
+    }
+
+    #[test]
+    fn select_all_and_invert() {
+        let (mut document, [a, b, c]) = three();
+        document.select_all();
+        assert_eq!(document.selection().len(), 3);
+        document.set_selection([a]);
+        document.invert_selection();
+        assert_eq!(document.selection(), &[b, c]);
+    }
+
+    #[test]
+    fn pasted_bodies_are_new_and_form_their_own_group() {
+        let (mut document, [a, b, _]) = three();
+        document.set_selection([a, b]);
+        document.group_selection();
+        let copied: Vec<Body> = document.selected_bodies().into_iter().cloned().collect();
+
+        let pasted = document.paste(&copied);
+
+        assert_eq!(document.bodies().len(), 5);
+        assert_eq!(document.selection(), pasted.as_slice());
+        assert!(!pasted.contains(&a));
+        let old = document.get(a).and_then(|body| body.group);
+        let new = document.get(pasted[0]).and_then(|body| body.group);
+        assert!(new.is_some() && new != old);
+        assert_eq!(new, document.get(pasted[1]).and_then(|body| body.group));
     }
 }

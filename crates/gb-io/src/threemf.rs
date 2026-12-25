@@ -33,6 +33,8 @@ pub struct SceneObject {
     pub name: String,
     pub mesh: Mesh,
     pub transform: DMat4,
+    /// Kept only in our own files.
+    pub group: Option<u64>,
 }
 
 /// A whole 3MF file.
@@ -76,6 +78,7 @@ pub fn read_scene(bytes: &[u8]) -> Result<Scene> {
             .map(|object| Placement {
                 object_id: object.id.clone(),
                 transform: DMat4::IDENTITY,
+                group: None,
             })
             .collect()
     } else {
@@ -138,6 +141,7 @@ pub fn read_scene(bytes: &[u8]) -> Result<Scene> {
                 object.name.clone()
             },
             mesh,
+            group: placement.group.filter(|_| model.own),
             transform: if model.own {
                 transform
             } else {
@@ -168,7 +172,7 @@ pub fn write(objects: &[SceneObject]) -> Result<Vec<u8>> {
 
     let mut model = format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
-<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:sb="urn:solid-builder">
 <metadata name="Application">{APPLICATION}</metadata>
 <resources>
 "#
@@ -201,8 +205,12 @@ pub fn write(objects: &[SceneObject]) -> Result<Vec<u8>> {
         .flat_map(|column| [column.x, column.y, column.z])
         .map(|number| number.to_string())
         .collect();
+        let group = object
+            .group
+            .map(|group| format!(" sb:group=\"{group}\""))
+            .unwrap_or_default();
         build.push_str(&format!(
-            "<item objectid=\"{id}\" transform=\"{}\"/>\n",
+            "<item objectid=\"{id}\" transform=\"{}\"{group}/>\n",
             numbers.join(" ")
         ));
     }
@@ -278,6 +286,7 @@ struct ModelObject {
 struct Placement {
     object_id: String,
     transform: DMat4,
+    group: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -396,12 +405,14 @@ fn parse_model(xml: &str) -> Result<Model> {
                     "item" if inside_build => {
                         let mut object_id = String::new();
                         let mut transform = DMat4::IDENTITY;
+                        let mut group = None;
 
                         for attribute in element.attributes().flatten() {
                             let value = String::from_utf8_lossy(&attribute.value).into_owned();
                             match attribute.key.as_ref() {
                                 b"objectid" => object_id = value,
                                 b"transform" => transform = parse_transform(&value)?,
+                                b"sb:group" => group = value.parse().ok(),
                                 _ => {}
                             }
                         }
@@ -410,6 +421,7 @@ fn parse_model(xml: &str) -> Result<Model> {
                             model.build.push(Placement {
                                 object_id,
                                 transform,
+                                group,
                             });
                         }
                     }
@@ -634,7 +646,19 @@ mod tests {
             )
             .expect("triangle"),
             transform,
+            group: None,
         }
+    }
+
+    #[test]
+    fn groups_survive_a_round_trip() {
+        let mut first = scene_object("a", DMat4::IDENTITY);
+        first.group = Some(7);
+        let second = scene_object("b", DMat4::IDENTITY);
+        let scene = read_scene(&write(&[first, second]).expect("write")).expect("read");
+
+        assert_eq!(scene.objects[0].group, Some(7));
+        assert_eq!(scene.objects[1].group, None);
     }
 
     #[test]

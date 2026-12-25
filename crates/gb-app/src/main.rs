@@ -186,6 +186,8 @@ struct SolidBuilder {
     tab: chrome::Tab,
     mode: chrome::Mode,
     show_grid: bool,
+    /// Clicks add to the selection without holding a key.
+    multi_select: bool,
 }
 
 impl SolidBuilder {
@@ -225,6 +227,7 @@ impl SolidBuilder {
             tab: chrome::Tab::default(),
             mode: chrome::Mode::default(),
             show_grid: true,
+            multi_select: false,
         };
 
         // A coaxial cube and cylinder, so the very first click on "Abziehen"
@@ -707,7 +710,7 @@ impl SolidBuilder {
         // Grabbing an unselected body selects it first, so the gesture always
         // acts on what the user actually grabbed.
         if !self.document.is_selected(id) {
-            self.document.select_only(id);
+            self.document.click(id, self.multi_select);
             self.instances_dirty = true;
         }
 
@@ -876,7 +879,7 @@ impl SolidBuilder {
             .iter()
             .map(|(id, base)| {
                 let mut placement = *base;
-                placement.scale = (base.scale * factor).max(MIN_SCALE);
+                placement.scale = (base.scale * factor).max(DVec3::splat(MIN_SCALE));
                 // A group scales about its own centre, so its members keep their
                 // arrangement instead of drifting towards the world origin.
                 placement.translation =
@@ -1140,8 +1143,7 @@ impl eframe::App for SolidBuilder {
                         .and_then(|pointer| self.pick_body(rect, pointer, &device, &queue));
 
                     match picked {
-                        Some(id) if shift => self.document.toggle_selection(id),
-                        Some(id) => self.document.select_only(id),
+                        Some(id) => self.document.click(id, shift || self.multi_select),
                         None => self.document.clear_selection(),
                     }
                     self.instances_dirty = true;

@@ -36,6 +36,7 @@ fn project_bytes(document: &Document) -> gb_core::Result<Vec<u8>> {
             name: body.name.clone(),
             mesh: (*body.mesh).clone(),
             transform: body.transform,
+            group: body.group,
         })
         .collect();
     threemf::write(&objects)
@@ -56,8 +57,14 @@ fn load_scene(bytes: &[u8], path: &Path) -> gb_core::Result<(Document, bool)> {
 
     let mut document = Document::new();
     if let Some(scene) = project {
+        // Numbers from the file could collide with groups made later.
+        let mut groups = std::collections::HashMap::new();
         for object in scene.objects {
-            document.add(Body::new(object.name, object.mesh).with_transform(object.transform));
+            let mut body = Body::new(object.name, object.mesh).with_transform(object.transform);
+            body.group = object
+                .group
+                .map(|old| *groups.entry(old).or_insert_with(gb_doc::new_group));
+            document.add(body);
         }
         return Ok((document, true));
     }

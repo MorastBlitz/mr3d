@@ -244,11 +244,7 @@ impl SolidBuilder {
         });
 
         if let Some(id) = clicked {
-            if shift {
-                self.document.toggle_selection(id);
-            } else {
-                self.document.select_only(id);
-            }
+            self.document.click(id, shift || self.multi_select);
             self.instances_dirty = true;
         }
     }
@@ -308,7 +304,7 @@ impl SolidBuilder {
             Mode::Move => axis_fields(ui, &mut placement.translation, " mm"),
             Mode::Rotate => axis_fields(ui, &mut placement.rotation_degrees, "°"),
             Mode::Scale => {
-                let mut percent = placement.scale * 100.0;
+                let mut percent = placement.scale.x * 100.0;
                 let changed = ui
                     .add(
                         egui::DragValue::new(&mut percent)
@@ -317,7 +313,9 @@ impl SolidBuilder {
                             .suffix(" %"),
                     )
                     .changed();
-                placement.scale = percent / 100.0;
+                if changed {
+                    placement.scale *= percent / 100.0 / placement.scale.x;
+                }
                 changed
             }
         };
