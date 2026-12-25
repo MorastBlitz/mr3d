@@ -9,6 +9,8 @@
 //! kernel still works on world-space meshes, so the bake happens at the moment a
 //! boolean or an export needs it.
 
+pub mod snap;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
