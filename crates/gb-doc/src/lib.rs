@@ -382,6 +382,83 @@ impl Document {
         ids
     }
 
+    /// Puts the selection on the ground plane. Every group, and every body
+    /// outside a group, comes down (or up) on its own.
+    pub fn settle_selection(&mut self) {
+        let mut done: Vec<EntityId> = Vec::new();
+        for id in self.selection.clone() {
+            if done.contains(&id) {
+                continue;
+            }
+            let members: Vec<EntityId> = self
+                .group_of(id)
+                .into_iter()
+                .filter(|member| self.selection.contains(member))
+                .collect();
+            let low = members
+                .iter()
+                .filter_map(|member| self.get(*member))
+                .filter(|body| !body.mesh.is_empty())
+                .map(|body| body.bounds().min.z)
+                .fold(f64::INFINITY, f64::min);
+            if low.is_finite() {
+                let drop = DMat4::from_translation(DVec3::new(0.0, 0.0, -low));
+                for member in &members {
+                    if let Some(body) = self.get_mut(*member) {
+                        body.transform = drop * body.transform;
+                    }
+                }
+            }
+            done.extend(members);
+        }
+    }
+
+    /// Mirrors the selection across the middle of its bounds; `axis` is 0, 1
+    /// or 2 for X, Y or Z.
+    ///
+    /// The geometry itself is mirrored, along the body's own axis, so that the
+    /// transform stays rotation and positive scale. A negative scale would turn
+    /// the surface inside out and could not be edited as numbers.
+    pub fn mirror_selection(&mut self, axis: usize) {
+        let Some(bounds) = self
+            .selected_bodies()
+            .iter()
+            .map(|body| body.bounds())
+            .filter(|bounds| !bounds.is_empty())
+            .reduce(Aabb::union)
+        else {
+            return;
+        };
+        let mut factors = DVec3::ONE;
+        factors[axis.min(2)] = -1.0;
+        let flip = DMat4::from_scale(factors);
+        let centre = bounds.center();
+        let mirror = DMat4::from_translation(centre) * flip * DMat4::from_translation(-centre);
+
+        let selection = self.selection.clone();
+        for body in &mut self.bodies {
+            if !selection.contains(&body.id) {
+                continue;
+            }
+            let positions = body
+                .mesh
+                .positions()
+                .iter()
+                .map(|position| flip.transform_point3(*position))
+                .collect();
+            let triangles = body
+                .mesh
+                .triangles()
+                .iter()
+                .map(|[a, b, c]| [*a, *c, *b])
+                .collect();
+            if let Ok(mesh) = Mesh::new(positions, triangles) {
+                body.mesh = Arc::new(mesh);
+                body.transform = mirror * body.transform * flip;
+            }
+        }
+    }
+
     /// Bounds of everything in the document.
     pub fn bounds(&self) -> Aabb {
         self.bodies
@@ -844,5 +921,69 @@ mod tests {
         let new = document.get(pasted[0]).and_then(|body| body.group);
         assert!(new.is_some() && new != old);
         assert_eq!(new, document.get(pasted[1]).and_then(|body| body.group));
+    }
+
+    fn shifted(name: &str, x: f64, z: f64) -> Body {
+        block(name, 10.0).with_transform(DMat4::from_translation(DVec3::new(x, 0.0, z)))
+    }
+
+    #[test]
+    fn settling_drops_each_body_but_keeps_a_group_together() {
+        let mut document = Document::new();
+        let a = document.add(shifted("a", 0.0, 20.0));
+        let b = document.add(shifted("b", 20.0, 50.0));
+        let c = document.add(shifted("c", 40.0, -7.0));
+
+        document.set_selection([a, b]);
+        document.group_selection();
+        document.set_selection([a, b, c]);
+        document.settle_selection();
+
+        let low = |id| document.get(id).expect("body").bounds().min.z;
+        assert!(low(a).abs() < 1e-9);
+        assert!((low(b) - 30.0).abs() < 1e-9, "keeps its height above a");
+        assert!(low(c).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mirroring_flips_shape_and_position_without_negative_scale() {
+        // A wedge is not symmetric, so a mirror is visible.
+        let wedge = gb_kernel::wedge(DVec3::new(30.0, 20.0, 10.0));
+        let mut document = Document::new();
+        let mut body = Body::new("Keil", wedge);
+        body.set_placement(Placement {
+            translation: DVec3::new(5.0, 6.0, 7.0),
+            rotation_degrees: DVec3::new(10.0, 20.0, 30.0),
+            scale: DVec3::new(2.0, 1.0, 1.0),
+        });
+        let id = document.add(body);
+        let other = document.add(shifted("b", 100.0, 0.0));
+        document.set_selection([id, other]);
+
+        let before = document.get(id).expect("body").world_mesh();
+        let bounds = document
+            .selected_bodies()
+            .iter()
+            .map(|body| body.bounds())
+            .reduce(gb_core::Aabb::union)
+            .expect("two bodies");
+        document.mirror_selection(0);
+
+        let body = document.get(id).expect("body");
+        let after = body.world_mesh();
+        let centre = bounds.center().x;
+        for point in before.positions() {
+            let wanted = DVec3::new(2.0 * centre - point.x, point.y, point.z);
+            assert!(
+                after.positions().iter().any(|p| (*p - wanted).length() < 1e-6),
+                "{wanted} missing"
+            );
+        }
+        // Still right side out, and still an ordinary placement.
+        assert!((after.signed_volume() - before.signed_volume()).abs() < 1e-6);
+        assert!(body.transform.determinant() > 0.0);
+        let mut rebuilt = body.clone();
+        rebuilt.set_placement(body.placement());
+        assert!(rebuilt.transform.abs_diff_eq(body.transform, 1e-9));
     }
 }
