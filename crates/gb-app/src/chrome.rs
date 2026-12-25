@@ -304,17 +304,21 @@ impl SolidBuilder {
             Mode::Move => axis_fields(ui, &mut placement.translation, " mm"),
             Mode::Rotate => axis_fields(ui, &mut placement.rotation_degrees, "°"),
             Mode::Scale => {
-                let mut percent = placement.scale.x * 100.0;
-                let changed = ui
-                    .add(
-                        egui::DragValue::new(&mut percent)
-                            .range(1.0..=100_000.0)
-                            .max_decimals(1)
-                            .suffix(" %"),
-                    )
-                    .changed();
+                let before = placement.scale * 100.0;
+                let mut percent = before;
+                let changed = axis_fields(ui, &mut percent, " %");
+                ui.checkbox(&mut self.lock_aspect, "Verhältnis");
                 if changed {
-                    placement.scale *= percent / 100.0 / placement.scale.x;
+                    // With the lock the other axes follow the one that changed.
+                    if self.lock_aspect {
+                        let factor = [percent.x, percent.y, percent.z]
+                            .into_iter()
+                            .zip([before.x, before.y, before.z])
+                            .find(|(new, old)| new != old)
+                            .map_or(1.0, |(new, old)| new / old);
+                        percent = before * factor;
+                    }
+                    placement.scale = percent.max(DVec3::splat(1.0)) / 100.0;
                 }
                 changed
             }

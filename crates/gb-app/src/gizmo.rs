@@ -84,6 +84,16 @@ impl ScreenGizmo {
     /// Returns `None` when the centre is behind the camera, in which case there
     /// is nothing sensible to draw.
     pub fn project(camera: &Camera, rect: Rect, origin: DVec3) -> Option<Self> {
+        Self::project_axes(camera, rect, origin, Axis::ALL.map(Axis::unit))
+    }
+
+    /// The same with handles along arbitrary directions, in [`Axis::ALL`] order.
+    pub fn project_axes(
+        camera: &Camera,
+        rect: Rect,
+        origin: DVec3,
+        directions: [DVec3; 3],
+    ) -> Option<Self> {
         let view_proj = camera.view_proj(rect.width() / rect.height().max(1.0));
         let origin_screen = project_point(&view_proj, rect, origin)?;
 
@@ -91,8 +101,8 @@ impl ScreenGizmo {
         let mut tips = [Pos2::ZERO; 3];
         let mut points_per_mm = [0.0_f32; 3];
 
-        for (slot, axis) in Axis::ALL.iter().enumerate() {
-            let tip = project_point(&view_proj, rect, origin + axis.unit() * axis_mm)?;
+        for (slot, direction) in directions.iter().enumerate() {
+            let tip = project_point(&view_proj, rect, origin + *direction * axis_mm)?;
             tips[slot] = tip;
             points_per_mm[slot] = (tip - origin_screen).length() / axis_mm as f32;
         }
@@ -198,6 +208,57 @@ pub fn snap_vector(offset: DVec3, snap: f64) -> DVec3 {
         (offset.y / snap).round() * snap,
         (offset.z / snap).round() * snap,
     )
+}
+
+/// Where a world point appears, or `None` behind the camera.
+pub fn screen_point(camera: &Camera, rect: Rect, world: DVec3) -> Option<Pos2> {
+    let view_proj = camera.view_proj(rect.width() / rect.height().max(1.0));
+    project_point(&view_proj, rect, world)
+}
+
+/// The rotation ring around `axis`, as a closed line on screen.
+pub fn ring(camera: &Camera, rect: Rect, centre: DVec3, axis: Axis) -> Option<Vec<Pos2>> {
+    let radius = camera.distance as f64 * AXIS_LENGTH_FRACTION;
+    let (first, second) = match axis {
+        Axis::X => (DVec3::Y, DVec3::Z),
+        Axis::Y => (DVec3::Z, DVec3::X),
+        Axis::Z => (DVec3::X, DVec3::Y),
+    };
+    (0..64)
+        .map(|step| {
+            let angle = f64::from(step) / 64.0 * std::f64::consts::TAU;
+            let offset = (first * angle.cos() + second * angle.sin()) * radius;
+            screen_point(camera, rect, centre + offset)
+        })
+        .collect()
+}
+
+/// Shortest distance from `point` to a closed line.
+pub fn ring_distance(ring: &[Pos2], point: Pos2) -> f32 {
+    ring.iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(start, end)| distance_to_segment(point, *start, *end))
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// How far the pointer went around `centre`, in degrees about the ring's axis,
+/// between -180 and 180. Screen y points down, so seen from the front of the
+/// axis a positive rotation runs against the screen angle.
+pub fn rotation_degrees(centre: Pos2, from: Pos2, to: Pos2, toward_viewer: bool) -> f64 {
+    let angle = |point: Pos2| f64::from((point - centre).angle()).to_degrees();
+    let swept = (angle(to) - angle(from) + 540.0).rem_euclid(360.0) - 180.0;
+    if toward_viewer { -swept } else { swept }
+}
+
+/// Scale factor for dragging the end of an axis handle: twice as far from the
+/// origin along the handle is twice the size.
+pub fn axis_factor(origin: Pos2, tip: Pos2, from: Pos2, to: Pos2) -> f64 {
+    let handle = tip - origin;
+    let length = handle.length();
+    if length < 1.0 {
+        return 1.0;
+    }
+    1.0 + f64::from((to - from).dot(handle / length) / length)
 }
 
 /// Screen rectangle enclosing a world-space box, for the selection frame.
@@ -587,5 +648,31 @@ mod tests {
         assert!((snap_scale(1.0374, 0.01, 0.01) - 1.04).abs() < 1e-9);
         assert!((snap_scale(0.001, 0.01, 0.01) - 0.01).abs() < 1e-9);
         assert!((snap_scale(-4.0, 0.01, 0.01) - 0.01).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dragging_around_a_ring_that_faces_the_viewer_turns_the_right_way() {
+        let centre = Pos2::new(0.0, 0.0);
+        let right = Pos2::new(10.0, 0.0);
+        let up = Pos2::new(0.0, -10.0);
+
+        // Counter-clockwise on screen is positive when the axis faces us.
+        assert!((rotation_degrees(centre, right, up, true) - 90.0).abs() < 1e-4);
+        assert!((rotation_degrees(centre, right, up, false) + 90.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn crossing_the_left_side_does_not_jump_a_full_turn() {
+        let centre = Pos2::new(0.0, 0.0);
+        let swept = rotation_degrees(centre, Pos2::new(-10.0, 1.0), Pos2::new(-10.0, -1.0), false);
+        assert!(swept.abs() < 20.0, "{swept}");
+    }
+
+    #[test]
+    fn an_axis_handle_scales_by_the_distance_along_it() {
+        let origin = Pos2::new(0.0, 0.0);
+        let tip = Pos2::new(50.0, 0.0);
+        let factor = axis_factor(origin, tip, tip, Pos2::new(100.0, 30.0));
+        assert!((factor - 2.0).abs() < 1e-6);
     }
 }

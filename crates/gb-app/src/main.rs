@@ -21,46 +21,15 @@ use eframe::egui;
 use eframe::wgpu;
 
 use gb_core::{DMat4, DVec3, EntityId, Progress};
-use gb_doc::{Body, Document, Placement, Snapshot};
+use gb_doc::{Body, Document, Snapshot};
 use gb_view::{Camera, DrawInstance, MeshHandle, SceneRenderer};
 
 mod chrome;
+mod drag;
 mod files;
 mod gizmo;
 mod icons;
 mod style;
-
-use gizmo::{Axis, ScreenGizmo};
-
-/// Grid the gizmo snaps to, in millimetres.
-///
-/// A coarser snap makes fine adjustment impossible; none at all makes it
-/// impossible to hit a round number. One millimetre matches the precision the
-/// numeric fields offer.
-const SNAP_MM: f64 = 1.0;
-
-/// An axis drag in progress.
-///
-/// The screen-space direction and scale are captured when the drag starts, so
-/// the handle does not drift while the object it belongs to is moving.
-struct GizmoDrag {
-    axis: Axis,
-    direction: egui::Vec2,
-    points_per_mm: f32,
-    base_translation: DVec3,
-    start_pointer: egui::Pos2,
-}
-
-/// A drag that slides the selection across the ground plane.
-///
-/// The grab point is the world position under the pointer when the drag began,
-/// so the body follows the cursor instead of jumping on the first frame.
-struct GroundDrag {
-    grab: DVec3,
-    /// Starting translation of every body being moved, so a multi-selection
-    /// keeps its internal arrangement.
-    bases: Vec<(EntityId, DVec3)>,
-}
 
 /// Width of the object list, in points.
 const OBJECT_LIST_WIDTH: f32 = 190.0;
@@ -68,26 +37,6 @@ const OBJECT_LIST_WIDTH: f32 = 190.0;
 /// How far a duplicate is offset, in millimetres, so it cannot hide behind the
 /// original.
 const COPY_OFFSET_MM: f64 = 10.0;
-
-/// Rounding of the scale factor while dragging a corner handle.
-const SCALE_STEP: f64 = 0.01;
-/// Smallest scale a drag may produce; zero would collapse the body for good.
-const MIN_SCALE: f64 = 0.01;
-/// How close to a handle, in points, still counts as grabbing it.
-const HANDLE_SLACK: f32 = 10.0;
-/// Side length of a drawn corner handle, in points.
-const HANDLE_SIZE: f32 = 7.0;
-
-/// A drag on one of the four corner handles of the selection frame.
-struct ScaleDrag {
-    /// Frame centre on screen: the point the drag scales around.
-    center: egui::Pos2,
-    /// Pointer position when the drag began.
-    grab: egui::Pos2,
-    /// World centre of the selection, so a multi-selection scales as a group.
-    world_center: DVec3,
-    bases: Vec<(EntityId, Placement)>,
-}
 
 /// Strings shared between modules.
 mod strings {
@@ -173,9 +122,11 @@ struct SolidBuilder {
     /// State before the current numeric-drag began, so a whole drag becomes one
     /// undo step instead of one per frame.
     drag_snapshot: Option<Snapshot>,
-    gizmo_drag: Option<GizmoDrag>,
-    ground_drag: Option<GroundDrag>,
-    scale_drag: Option<ScaleDrag>,
+    drag: Option<drag::Drag>,
+    /// Dragged bodies jump flush against others.
+    snapping: bool,
+    /// Typed scaling keeps the proportions.
+    lock_aspect: bool,
     /// The project file "save" writes to, once there is one.
     project: Option<PathBuf>,
     /// The state on disk, or the start state; anything else is unsaved.
@@ -216,9 +167,9 @@ impl SolidBuilder {
             status: String::new(),
             last_draw_ms: 0.0,
             drag_snapshot: None,
-            gizmo_drag: None,
-            ground_drag: None,
-            scale_drag: None,
+            drag: None,
+            snapping: true,
+            lock_aspect: true,
             project: None,
             saved: Document::new().snapshot(),
             title: String::new(),
@@ -519,122 +470,6 @@ impl SolidBuilder {
         }
     }
 
-    /// The gizmo for the current selection, projected into the viewport.
-    fn gizmo_for_selection(&self, rect: egui::Rect) -> Option<ScreenGizmo> {
-        if self.document.selection().len() != 1 {
-            return None;
-        }
-        let id = *self.document.selection().first()?;
-        let body = self.document.get(id)?;
-        ScreenGizmo::project(&self.camera, rect, body.transform.w_axis.truncate())
-    }
-
-    /// Starts, applies and finishes an axis drag.
-    fn gizmo_interaction(&mut self, rect: egui::Rect, response: &egui::Response) {
-        let Some(screen) = self.gizmo_for_selection(rect) else {
-            self.gizmo_drag = None;
-            return;
-        };
-
-        if self.gizmo_drag.is_none() && self.scale_drag.is_none() && response.drag_started() {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                if let Some(axis) = screen.hit(pointer, HANDLE_SLACK) {
-                    if let Some(direction) = screen.direction(axis) {
-                        let base_translation = self
-                            .document
-                            .selection()
-                            .first()
-                            .and_then(|id| self.document.get(*id))
-                            .map(|body| body.transform.w_axis.truncate())
-                            .unwrap_or(DVec3::ZERO);
-
-                        self.drag_snapshot = Some(self.document.snapshot());
-                        self.gizmo_drag = Some(GizmoDrag {
-                            axis,
-                            direction,
-                            points_per_mm: screen.points_per_mm[axis.index()],
-                            base_translation,
-                            start_pointer: pointer,
-                        });
-                    }
-                }
-            }
-        }
-
-        if let Some(drag) = &self.gizmo_drag {
-            if let Some(pointer) = response.interact_pointer_pos() {
-                let millimetres = gizmo::drag_millimetres(
-                    drag.start_pointer,
-                    pointer,
-                    drag.direction,
-                    drag.points_per_mm,
-                );
-                let translation = gizmo::snapped_translation(
-                    drag.base_translation,
-                    drag.axis,
-                    millimetres,
-                    SNAP_MM,
-                );
-
-                if let Some(id) = self.document.selection().first().copied() {
-                    if let Some(body) = self.document.get_mut(id) {
-                        // Only the translation changes; rotation and scale set in
-                        // the inspector must survive a drag.
-                        let mut placement = body.placement();
-                        placement.translation = translation;
-                        body.set_placement(placement);
-                    }
-                }
-                self.instances_dirty = true;
-            }
-        }
-
-        // A whole drag is one undo step, not one per frame.
-        // Only an axis drag closes itself here; a corner drag owns the snapshot
-        // otherwise, and committing twice would collapse two steps into one.
-        if response.drag_stopped() && self.gizmo_drag.take().is_some() {
-            if let Some(before) = self.drag_snapshot.take() {
-                self.document.commit("Verschieben", before);
-            }
-        }
-    }
-
-    /// Draws the axis handles on top of the rendered image.
-    fn paint_gizmo(&self, ui: &egui::Ui, rect: egui::Rect) {
-        let Some(screen) = self.gizmo_for_selection(rect) else {
-            return;
-        };
-        let painter = ui.painter();
-
-        for axis in Axis::ALL {
-            let slot = axis.index();
-            let active = self
-                .gizmo_drag
-                .as_ref()
-                .is_some_and(|drag| drag.axis == axis);
-            let width = if active { 4.0 } else { 2.5 };
-
-            painter.line_segment(
-                [screen.origin, screen.tips[slot]],
-                egui::Stroke::new(width, axis.color()),
-            );
-            painter.circle_filled(
-                screen.tips[slot],
-                if active { 6.0 } else { 4.0 },
-                axis.color(),
-            );
-            painter.text(
-                screen.tips[slot] + egui::vec2(8.0, -8.0),
-                egui::Align2::LEFT_BOTTOM,
-                axis.label(),
-                egui::FontId::proportional(12.0),
-                axis.color(),
-            );
-        }
-
-        painter.circle_filled(screen.origin, 3.0, egui::Color32::from_gray(220));
-    }
-
     fn undo(&mut self) {
         self.drag_snapshot = None;
         match self.document.undo() {
@@ -686,78 +521,6 @@ impl SolidBuilder {
         self.document.bodies().get(index).map(|body| body.id)
     }
 
-    /// Starts a ground-plane drag when the primary drag began on a body.
-    ///
-    /// A drag on empty space deliberately does nothing here, which leaves it to
-    /// the orbit path.
-    fn begin_ground_drag(
-        &mut self,
-        rect: egui::Rect,
-        response: &egui::Response,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-    ) {
-        let Some(pointer) = response.interact_pointer_pos() else {
-            return;
-        };
-        let Some(id) = self.pick_body(rect, pointer, device, queue) else {
-            return;
-        };
-        let Some(grab) = gizmo::ground_point(&self.camera, rect, pointer) else {
-            return;
-        };
-
-        // Grabbing an unselected body selects it first, so the gesture always
-        // acts on what the user actually grabbed.
-        if !self.document.is_selected(id) {
-            self.document.click(id, self.multi_select);
-            self.instances_dirty = true;
-        }
-
-        let bases = self
-            .document
-            .selected_bodies()
-            .iter()
-            .map(|body| (body.id, body.placement().translation))
-            .collect();
-
-        self.drag_snapshot = Some(self.document.snapshot());
-        self.ground_drag = Some(GroundDrag { grab, bases });
-    }
-
-    /// Moves the bodies of the current ground drag with the pointer.
-    fn update_ground_drag(&mut self, rect: egui::Rect, response: &egui::Response) {
-        let Some(drag) = self.ground_drag.as_ref() else {
-            return;
-        };
-        let Some(pointer) = response.interact_pointer_pos() else {
-            return;
-        };
-        let Some(current) = gizmo::ground_point(&self.camera, rect, pointer) else {
-            return;
-        };
-
-        // Only the ground plane moves; a body keeps its height.
-        let mut offset = current - drag.grab;
-        offset.z = 0.0;
-        let offset = gizmo::snap_vector(offset, SNAP_MM);
-
-        let moved: Vec<(EntityId, DVec3)> = drag
-            .bases
-            .iter()
-            .map(|(id, base)| (*id, *base + offset))
-            .collect();
-
-        for (id, translation) in moved {
-            if let Some(body) = self.document.get_mut(id) {
-                let mut placement = body.placement();
-                placement.translation = translation;
-                body.set_placement(placement);
-            }
-        }
-        self.instances_dirty = true;
-    }
-
     /// Copies the selection, offset so the copy is visible.
     fn duplicate_selected(&mut self) {
         let selection = self.document.selection().to_vec();
@@ -786,143 +549,6 @@ impl SolidBuilder {
         self.meshes_dirty = true;
         self.instances_dirty = true;
         self.status = format!("{} Körper dupliziert", selection.len());
-    }
-
-    /// Draws a thin frame around every selected body, like 3D Builder's
-    /// selection outline.
-    /// Union of the projected bounds of every selected body.
-    ///
-    /// One frame around the whole selection, like 3D Builder's selection box,
-    /// which is also what the corner handles hang off.
-    fn selection_frame(&self, rect: egui::Rect) -> Option<egui::Rect> {
-        let mut frame: Option<egui::Rect> = None;
-
-        for body in self.document.selected_bodies() {
-            let Some(body_rect) = gizmo::bounds_rect(&self.camera, rect, &body.bounds()) else {
-                continue;
-            };
-            frame = Some(match frame {
-                Some(existing) => existing.union(body_rect),
-                None => body_rect,
-            });
-        }
-
-        frame
-    }
-
-    /// World centre of the selection, the pivot a group scales around.
-    fn selection_world_center(&self) -> Option<DVec3> {
-        let mut bounds: Option<gb_core::Aabb> = None;
-
-        for body in self.document.selected_bodies() {
-            let body_bounds = body.bounds();
-            if body_bounds.is_empty() {
-                continue;
-            }
-            bounds = Some(match bounds {
-                Some(existing) => existing.union(body_bounds),
-                None => body_bounds,
-            });
-        }
-
-        bounds.map(|bounds| bounds.center())
-    }
-
-    /// Starts a scale drag when the press landed on a corner handle.
-    fn begin_scale_drag(&mut self, rect: egui::Rect, response: &egui::Response) {
-        let Some(frame) = self.selection_frame(rect) else {
-            return;
-        };
-        let Some(pointer) = response.interact_pointer_pos() else {
-            return;
-        };
-        if gizmo::corner_hit(frame.expand(3.0), pointer, HANDLE_SLACK).is_none() {
-            return;
-        }
-        let Some(world_center) = self.selection_world_center() else {
-            return;
-        };
-
-        let bases = self
-            .document
-            .selected_bodies()
-            .iter()
-            .map(|body| (body.id, body.placement()))
-            .collect();
-
-        self.drag_snapshot = Some(self.document.snapshot());
-        self.scale_drag = Some(ScaleDrag {
-            center: frame.center(),
-            grab: pointer,
-            world_center,
-            bases,
-        });
-    }
-
-    /// Scales the selection by the ratio the pointer has travelled.
-    fn update_scale_drag(&mut self, response: &egui::Response) {
-        let Some(drag) = self.scale_drag.as_ref() else {
-            return;
-        };
-        let Some(pointer) = response.interact_pointer_pos() else {
-            return;
-        };
-
-        let factor = gizmo::snap_scale(
-            gizmo::scale_factor(drag.grab, pointer, drag.center),
-            SCALE_STEP,
-            MIN_SCALE,
-        );
-
-        let scaled: Vec<(EntityId, Placement)> = drag
-            .bases
-            .iter()
-            .map(|(id, base)| {
-                let mut placement = *base;
-                placement.scale = (base.scale * factor).max(DVec3::splat(MIN_SCALE));
-                // A group scales about its own centre, so its members keep their
-                // arrangement instead of drifting towards the world origin.
-                placement.translation =
-                    drag.world_center + (base.translation - drag.world_center) * factor;
-                (*id, placement)
-            })
-            .collect();
-
-        for (id, placement) in scaled {
-            if let Some(body) = self.document.get_mut(id) {
-                body.set_placement(placement);
-            }
-        }
-        self.instances_dirty = true;
-    }
-
-    /// Draws the selection box and its four corner handles.
-    fn paint_selection(&self, ui: &egui::Ui, rect: egui::Rect) {
-        let Some(frame) = self.selection_frame(rect) else {
-            return;
-        };
-        let frame = frame.expand(3.0);
-        let painter = ui.painter();
-
-        painter.rect_stroke(
-            frame,
-            egui::CornerRadius::same(3),
-            egui::Stroke::new(1.5, style::ACCENT),
-            egui::StrokeKind::Middle,
-        );
-
-        // The handles are the whole point, so they are filled and slightly
-        // larger than the frame line.
-        for corner in gizmo::corners(frame) {
-            let handle = egui::Rect::from_center_size(corner, egui::Vec2::splat(HANDLE_SIZE));
-            painter.rect_filled(handle, egui::CornerRadius::same(2), style::ACCENT);
-            painter.rect_stroke(
-                handle,
-                egui::CornerRadius::same(2),
-                egui::Stroke::new(1.0, egui::Color32::from_rgb(0x0d, 0x10, 0x14)),
-                egui::StrokeKind::Inside,
-            );
-        }
     }
 }
 
@@ -1009,51 +635,11 @@ impl eframe::App for SolidBuilder {
                 let (rect, response) =
                     ui.allocate_exact_size(available, egui::Sense::click_and_drag());
 
-                // Corner handles take precedence: resizing with the mouse must
-                // not be stolen by the move gesture.
-                if response.drag_started_by(egui::PointerButton::Primary) {
-                    self.begin_scale_drag(rect, &response);
-                }
-
-                self.gizmo_interaction(rect, &response);
-
-                // 3D Builder separates the two primary-button gestures by where
-                // the drag begins: on a body it slides the selection across the
-                // ground plane, on empty space it orbits the camera.
-                if self.gizmo_drag.is_none() && self.scale_drag.is_none() {
-                    if response.drag_started_by(egui::PointerButton::Primary) {
-                        self.begin_ground_drag(rect, &response, &device, &queue);
-                    }
-                    if response.dragged_by(egui::PointerButton::Primary) {
-                        self.update_ground_drag(rect, &response);
-                    }
-                }
-
-                if self.scale_drag.is_some() && response.dragged_by(egui::PointerButton::Primary) {
-                    self.update_scale_drag(&response);
-                }
-
-                // Each gesture names its own undo step; whichever drag was
-                // active owns the snapshot that was taken when it started.
-                if response.drag_stopped() {
-                    if self.scale_drag.take().is_some() {
-                        if let Some(before) = self.drag_snapshot.take() {
-                            self.document.commit("Skalieren", before);
-                        }
-                    } else if self.ground_drag.take().is_some()
-                        && let Some(before) = self.drag_snapshot.take()
-                    {
-                        self.document.commit("Verschieben", before);
-                    }
-                }
+                let dragging = self.drag_interaction(rect, &response, &device, &queue);
 
                 // Orbiting is suppressed while a body or a handle is being
                 // dragged, otherwise the same gesture would move the camera too.
-                if self.gizmo_drag.is_none()
-                    && self.ground_drag.is_none()
-                    && self.scale_drag.is_none()
-                    && response.dragged_by(egui::PointerButton::Primary)
-                {
+                if !dragging && response.dragged_by(egui::PointerButton::Primary) {
                     let delta = context.input(|input| input.pointer.delta());
                     self.camera.orbit(delta.x, delta.y);
                 }
@@ -1133,8 +719,7 @@ impl eframe::App for SolidBuilder {
                     );
                 }
 
-                self.paint_gizmo(ui, rect);
-                self.paint_selection(ui, rect);
+                self.paint_handles(ui, rect);
 
                 if response.clicked() {
                     let shift = context.input(|input| input.modifiers.shift);
