@@ -9,6 +9,7 @@
 //! kernel still works on world-space meshes, so the bake happens at the moment a
 //! boolean or an export needs it.
 
+pub mod measure;
 pub mod snap;
 
 use std::sync::Arc;
