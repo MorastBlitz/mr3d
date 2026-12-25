@@ -26,6 +26,6 @@ pub mod vertex;
 
 pub use camera::Camera;
 pub use renderer::{
-    COLOR_FORMAT, DEPTH_FORMAT, DrawInstance, MeshHandle, RenderSettings, SceneRenderer,
+    COLOR_FORMAT, DEPTH_FORMAT, Display, DrawInstance, MeshHandle, RenderSettings, SceneRenderer,
 };
 pub use vertex::SurfaceVertex;

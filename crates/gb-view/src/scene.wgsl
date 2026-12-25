@@ -61,6 +61,15 @@ fn fs_surface(in: VertexOut) -> @location(0) vec4<f32> {
 }
 
 @fragment
+fn fs_xray(in: VertexOut) -> @location(0) vec4<f32> {
+    let normal = normalize(in.normal);
+    let to_eye = normalize(globals.camera_position.xyz - in.world_position);
+    // Faces seen edge-on are denser, which keeps the shape readable.
+    let facing = abs(dot(normal, to_eye));
+    return vec4<f32>(in.color.rgb, 0.12 + 0.35 * (1.0 - facing));
+}
+
+@fragment
 fn fs_line(in: VertexOut) -> @location(0) vec4<f32> {
     return in.color;
 }

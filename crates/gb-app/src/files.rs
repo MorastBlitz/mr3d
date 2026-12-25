@@ -279,6 +279,10 @@ impl SolidBuilder {
             .filter(|body| !body.mesh.is_watertight())
             .count();
 
+        let unit = self.unit;
+        let label = super::unit_label(unit);
+        let size = size / unit.millimetres_per_unit();
+
         egui::Window::new("Modellinfo")
             .open(&mut self.show_info)
             .resizable(false)
@@ -287,7 +291,7 @@ impl SolidBuilder {
                 ui.label(format!("Objekte: {}", self.document.bodies().len()));
                 ui.label(format!("Dreiecke: {}", self.document.triangle_count()));
                 ui.label(format!(
-                    "Größe: {:.1} × {:.1} × {:.1} mm",
+                    "Größe: {:.2} × {:.2} × {:.2} {label}",
                     size.x, size.y, size.z
                 ));
                 ui.label(format!("Volumen: {:.2} cm³", volume / 1000.0));

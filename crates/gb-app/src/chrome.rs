@@ -5,7 +5,8 @@ use eframe::egui::{
     self, Align, CornerRadius, Layout, Response, RichText, Role, Sense, TextStyle, Ui, WidgetInfo,
     vec2,
 };
-use gb_core::DVec3;
+use gb_core::{DVec3, Unit};
+use gb_view::Display;
 
 use super::icons::Icon;
 use super::{Primitive, SolidBuilder};
@@ -169,14 +170,14 @@ impl SolidBuilder {
             }
             Tab::Object => {
                 let any = selected > 0;
-                if tool(ui, Icon::Copy, "Kopieren", "Kopieren", any, false).clicked() {
+                if tool(ui, Icon::Copy, "", "Kopieren", any, false).clicked() {
                     self.copy_selected(ui.ctx());
                 }
-                if tool(ui, Icon::Cut, "Ausschneiden", "Ausschneiden", any, false).clicked() {
+                if tool(ui, Icon::Cut, "", "Ausschneiden", any, false).clicked() {
                     self.cut_selected(ui.ctx());
                 }
                 let filled = !self.clipboard.is_empty();
-                if tool(ui, Icon::Paste, "Einfügen", "Einfügen", filled, false).clicked() {
+                if tool(ui, Icon::Paste, "", "Einfügen", filled, false).clicked() {
                     self.paste_clipboard();
                 }
                 if tool(
@@ -193,6 +194,28 @@ impl SolidBuilder {
                 }
                 if tool(ui, Icon::Delete, "Löschen", "Löschen", any, false).clicked() {
                     self.delete_selected();
+                }
+                ui.separator();
+                let name = "Auf den Boden setzen";
+                if tool(ui, Icon::Settle, "Boden", name, any, false).clicked() {
+                    self.settle_selected();
+                }
+                let mirror = tool(ui, Icon::Mirror, "Spiegeln", "Spiegeln", any, false);
+                if any {
+                    egui::Popup::menu(&mirror).show(|ui| {
+                        for (axis, label) in ["Entlang X", "Entlang Y", "Entlang Z"]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            if ui.button(label).clicked() {
+                                self.mirror_selected(axis);
+                            }
+                        }
+                    });
+                }
+                let measuring = self.measure.is_some();
+                if tool(ui, Icon::Measure, "Messen", "Messen", true, measuring).clicked() {
+                    self.toggle_measure();
                 }
                 ui.separator();
                 let several = selected > 1;
@@ -247,6 +270,21 @@ impl SolidBuilder {
                 }
                 if tool(ui, Icon::Grid, "Raster", "Raster", true, self.show_grid).clicked() {
                     self.show_grid = !self.show_grid;
+                }
+                ui.separator();
+                for (icon, label, display) in [
+                    (Icon::Wireframe, "Drahtmodell", Display::Wireframe),
+                    (Icon::XRay, "Röntgen", Display::XRay),
+                ] {
+                    let on = self.display == display;
+                    if tool(ui, icon, label, label, true, on).clicked() {
+                        self.display = if on { Display::Solid } else { display };
+                    }
+                }
+                let name = "Gerundete Flächen glatt darstellen";
+                if tool(ui, Icon::Smooth, "Glätten", name, true, self.smooth_shading).clicked() {
+                    self.smooth_shading = !self.smooth_shading;
+                    self.meshes_dirty = true;
                 }
             }
         }
@@ -344,6 +382,17 @@ impl SolidBuilder {
             });
     }
 
+    fn unit_picker(&mut self, ui: &mut Ui) {
+        egui::ComboBox::from_id_salt("unit")
+            .width(52.0)
+            .selected_text(super::unit_label(self.unit))
+            .show_ui(ui, |ui| {
+                for unit in [Unit::Millimeter, Unit::Centimeter, Unit::Inch] {
+                    ui.selectable_value(&mut self.unit, unit, super::unit_label(unit));
+                }
+            });
+    }
+
     /// Numbers of the first selected object.
     fn transform_fields(&mut self, ui: &mut Ui) {
         let Some(id) = self.document.selection().first().copied() else {
@@ -353,25 +402,48 @@ impl SolidBuilder {
             return;
         };
 
+        let unit = self.unit;
+        let suffix = format!(" {}", super::unit_label(unit));
         let changed = match self.mode {
-            Mode::Move => axis_fields(ui, &mut placement.translation, " mm"),
+            Mode::Move => {
+                let mut shown = placement.translation / unit.millimetres_per_unit();
+                let changed = axis_fields(ui, &mut shown, &suffix);
+                if changed {
+                    placement.translation = shown * unit.millimetres_per_unit();
+                }
+                self.unit_picker(ui);
+                changed
+            }
             Mode::Rotate => axis_fields(ui, &mut placement.rotation_degrees, "°"),
             Mode::Scale => {
-                let before = placement.scale * 100.0;
-                let mut percent = before;
-                let changed = axis_fields(ui, &mut percent, " %");
-                ui.checkbox(&mut self.lock_aspect, "Verhältnis");
+                // What 100 % means for this body, per axis, in the shown unit.
+                let full = if self.absolute_scale {
+                    let size = self
+                        .document
+                        .get(id)
+                        .map_or(DVec3::ONE, |body| body.mesh.bounds().size());
+                    size.max(DVec3::splat(1e-6)) / unit.millimetres_per_unit()
+                } else {
+                    DVec3::splat(100.0)
+                };
+                let before = placement.scale * full;
+                let mut shown = before;
+                let suffix = if self.absolute_scale {
+                    suffix.as_str()
+                } else {
+                    " %"
+                };
+                let changed = axis_fields(ui, &mut shown, suffix);
                 if changed {
-                    // With the lock the other axes follow the one that changed.
                     if self.lock_aspect {
-                        let factor = [percent.x, percent.y, percent.z]
-                            .into_iter()
-                            .zip([before.x, before.y, before.z])
-                            .find(|(new, old)| new != old)
-                            .map_or(1.0, |(new, old)| new / old);
-                        percent = before * factor;
+                        shown = keep_proportions(before, shown);
                     }
-                    placement.scale = percent.max(DVec3::splat(1.0)) / 100.0;
+                    placement.scale = (shown / full).max(DVec3::splat(0.01));
+                }
+                ui.checkbox(&mut self.lock_aspect, "Verhältnis");
+                ui.checkbox(&mut self.absolute_scale, "Maße");
+                if self.absolute_scale {
+                    self.unit_picker(ui);
                 }
                 changed
             }
@@ -396,6 +468,16 @@ impl SolidBuilder {
     }
 }
 
+/// Applies the change of the one edited axis to all three.
+fn keep_proportions(before: DVec3, after: DVec3) -> DVec3 {
+    let factor = [after.x, after.y, after.z]
+        .into_iter()
+        .zip([before.x, before.y, before.z])
+        .find(|(new, old)| new != old)
+        .map_or(1.0, |(new, old)| new / old);
+    before * factor
+}
+
 /// Three labelled drag fields for a vector.
 fn axis_fields(ui: &mut Ui, value: &mut DVec3, suffix: &str) -> bool {
     let mut changed = false;
@@ -412,4 +494,17 @@ fn axis_fields(ui: &mut Ui, value: &mut DVec3, suffix: &str) -> bool {
             .changed();
     }
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_locked_ratio_follows_the_edited_axis() {
+        let before = DVec3::new(10.0, 20.0, 40.0);
+        let after = keep_proportions(before, DVec3::new(10.0, 30.0, 40.0));
+        assert!((after - DVec3::new(15.0, 30.0, 60.0)).length() < 1e-9);
+        assert_eq!(keep_proportions(before, before), before);
+    }
 }

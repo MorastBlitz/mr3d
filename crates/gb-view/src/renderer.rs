@@ -85,12 +85,27 @@ pub struct DrawInstance {
     pub color: [f32; 3],
 }
 
+/// How surfaces are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Display {
+    #[default]
+    Solid,
+    /// Triangle edges only.
+    Wireframe,
+    /// See-through surfaces, to show what lies inside or behind.
+    XRay,
+}
+
 /// Display options that do not change geometry.
 #[derive(Clone, Copy, Debug)]
 pub struct RenderSettings {
     pub show_grid: bool,
     pub background: [f32; 3],
     pub grid_color: [f32; 4],
+    pub display: Display,
+    /// Blend the shading across the facets of curved surfaces. Takes effect
+    /// for meshes uploaded afterwards.
+    pub smooth: bool,
 }
 
 impl Default for RenderSettings {
@@ -99,6 +114,8 @@ impl Default for RenderSettings {
             show_grid: true,
             background: [0.05, 0.06, 0.08],
             grid_color: GRID_COLOR,
+            display: Display::Solid,
+            smooth: true,
         }
     }
 }
@@ -107,6 +124,9 @@ struct MeshBuffers {
     vertex: wgpu::Buffer,
     index: wgpu::Buffer,
     index_count: u32,
+    /// Line list of the triangle edges.
+    edges: wgpu::Buffer,
+    edge_count: u32,
 }
 
 struct Targets {
@@ -123,6 +143,7 @@ struct Targets {
 pub struct SceneRenderer {
     surface_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
+    xray_pipeline: wgpu::RenderPipeline,
     id_pipeline: wgpu::RenderPipeline,
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
@@ -209,6 +230,16 @@ impl SceneRenderer {
             wgpu::PrimitiveTopology::LineList,
             false,
         );
+        let xray_pipeline = Self::create_pipeline(
+            device,
+            &pipeline_layout,
+            &shader,
+            &vertex_layouts,
+            "fs_xray",
+            COLOR_FORMAT,
+            wgpu::PrimitiveTopology::TriangleList,
+            false,
+        );
         let id_pipeline = Self::create_pipeline(
             device,
             &pipeline_layout,
@@ -239,6 +270,7 @@ impl SceneRenderer {
         Self {
             surface_pipeline,
             line_pipeline,
+            xray_pipeline,
             id_pipeline,
             globals_buffer,
             globals_bind_group,
@@ -282,7 +314,9 @@ impl SceneRenderer {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: None,
+                    // Only the see-through surfaces mix with what is there.
+                    blend: (fragment_entry == "fs_xray")
+                        .then_some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -317,7 +351,12 @@ impl SceneRenderer {
         // Crease-aware shading: hard edges keep their own normals, tessellated
         // curves stay smooth. Positions therefore repeat across hard edges,
         // which is why this happens at the render boundary and not in the mesh.
-        let shaded = mesh.shaded(CREASE_ANGLE_DEGREES);
+        let crease = if self.settings.smooth {
+            CREASE_ANGLE_DEGREES
+        } else {
+            0.0
+        };
+        let shaded = mesh.shaded(crease);
 
         let vertices: Vec<SurfaceVertex> = shaded
             .positions
@@ -366,10 +405,34 @@ impl SceneRenderer {
             )
         };
 
+        let mut seen = std::collections::HashSet::new();
+        let mut lines: Vec<u32> = Vec::new();
+        if index_count > 0 {
+            for triangle in indices.chunks_exact(3) {
+                for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                    let (a, b) = (triangle[a], triangle[b]);
+                    if seen.insert((a.min(b), a.max(b))) {
+                        lines.extend([a, b]);
+                    }
+                }
+            }
+        }
+        let edge_count = lines.len() as u32;
+        if lines.is_empty() {
+            lines.extend([0, 0]);
+        }
+        let edges = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mesh edges"),
+            contents: bytemuck::cast_slice(&lines),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
         let buffers = MeshBuffers {
             vertex,
             index,
             index_count,
+            edges,
+            edge_count,
         };
 
         // Reuse a released slot when there is one.
@@ -513,7 +576,12 @@ impl SceneRenderer {
                 pass.draw(0..self.grid_vertex_count, 0..1);
             }
 
-            pass.set_pipeline(&self.surface_pipeline);
+            let display = self.settings.display;
+            pass.set_pipeline(match display {
+                Display::Solid => &self.surface_pipeline,
+                Display::Wireframe => &self.line_pipeline,
+                Display::XRay => &self.xray_pipeline,
+            });
             for (index, handle) in self.draw_meshes.iter().enumerate() {
                 let Some(buffers) = self.meshes.get(handle.0).and_then(Option::as_ref) else {
                     continue;
@@ -528,8 +596,13 @@ impl SceneRenderer {
                     1,
                     self.instance_buffer.slice(offset..offset + INSTANCE_STRIDE),
                 );
-                pass.set_index_buffer(buffers.index.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..buffers.index_count, 0, 0..1);
+                let (indices, count) = if display == Display::Wireframe {
+                    (&buffers.edges, buffers.edge_count)
+                } else {
+                    (&buffers.index, buffers.index_count)
+                };
+                pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..count, 0, 0..1);
             }
         }
 

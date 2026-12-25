@@ -90,13 +90,7 @@ pub fn pick_point(
     let edges = sharp_edges(mesh);
     // Corners first: every corner also lies on an edge, a little closer.
     nearest(&mut edges.iter().flat_map(|(a, b)| [*a, *b]))
-        .or_else(|| {
-            nearest(
-                &mut edges
-                    .iter()
-                    .map(|(a, b)| closest_on_segment(point, *a, *b)),
-            )
-        })
+        .or_else(|| nearest(&mut edges.iter().map(|(a, b)| closest_on_segment(point, *a, *b))))
         .or(Some(point))
 }
 

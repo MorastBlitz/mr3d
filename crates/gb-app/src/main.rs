@@ -20,15 +20,16 @@ use std::time::Instant;
 use eframe::egui;
 use eframe::wgpu;
 
-use gb_core::{DMat4, DVec3, EntityId, Progress};
+use gb_core::{DMat4, DVec3, EntityId, Progress, Unit};
 use gb_doc::{Body, Document, Snapshot};
-use gb_view::{Camera, DrawInstance, MeshHandle, SceneRenderer};
+use gb_view::{Camera, Display, DrawInstance, MeshHandle, SceneRenderer};
 
 mod chrome;
 mod drag;
 mod files;
 mod gizmo;
 mod icons;
+mod measure;
 mod style;
 
 /// Width of the object list, in points.
@@ -45,6 +46,15 @@ mod strings {
     pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · ⌥: ohne Einrasten ziehen · ⌫ löschen · ⌘D duplizieren · ⌘C, X, V · ⌘A alles wählen";
     #[cfg(not(target_os = "macos"))]
     pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · Alt: ohne Einrasten ziehen · Entf löschen · Strg+D duplizieren · Strg+C, X, V · Strg+A alles wählen";
+}
+
+/// Short name of a unit the interface offers.
+fn unit_label(unit: Unit) -> &'static str {
+    match unit {
+        Unit::Centimeter => "cm",
+        Unit::Inch => "Zoll",
+        _ => "mm",
+    }
 }
 
 /// Which primitive a toolbar button adds.
@@ -144,6 +154,13 @@ struct SolidBuilder {
     show_grid: bool,
     /// Clicks add to the selection without holding a key.
     multi_select: bool,
+    /// Unit of the numbers shown; the document itself is in millimetres.
+    unit: Unit,
+    /// Scale fields show sizes instead of percentages.
+    absolute_scale: bool,
+    display: Display,
+    smooth_shading: bool,
+    measure: Option<measure::Measure>,
 }
 
 impl SolidBuilder {
@@ -185,6 +202,11 @@ impl SolidBuilder {
             mode: chrome::Mode::default(),
             show_grid: true,
             multi_select: false,
+            unit: Unit::Millimeter,
+            absolute_scale: false,
+            display: Display::Solid,
+            smooth_shading: true,
+            measure: None,
         };
 
         // A coaxial cube and cylinder, so the very first click on "Abziehen"
@@ -438,6 +460,7 @@ impl SolidBuilder {
             document,
             meshes_dirty,
             instances_dirty,
+            smooth_shading,
             ..
         } = self;
 
@@ -445,6 +468,7 @@ impl SolidBuilder {
             return;
         };
 
+        scene.settings_mut().smooth = *smooth_shading;
         if *meshes_dirty {
             for handle in handles.drain(..) {
                 scene.release_mesh(handle);
@@ -587,6 +611,22 @@ impl SolidBuilder {
         }
     }
 
+    fn settle_selected(&mut self) {
+        self.document.edit("Auf den Boden setzen", |document| {
+            document.settle_selection()
+        });
+        self.instances_dirty = true;
+        self.status = "Auf den Boden gesetzt".to_owned();
+    }
+
+    fn mirror_selected(&mut self, axis: usize) {
+        self.document
+            .edit("Spiegeln", |document| document.mirror_selection(axis));
+        self.meshes_dirty = true;
+        self.instances_dirty = true;
+        self.status = "Gespiegelt".to_owned();
+    }
+
     fn group_selected(&mut self) {
         self.document
             .edit("Gruppieren", |document| document.group_selection());
@@ -669,8 +709,11 @@ impl eframe::App for SolidBuilder {
         }
 
         if context.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.document.clear_selection();
-            self.instances_dirty = true;
+            // Escape leaves the measuring tool before it drops the selection.
+            if self.measure.take().is_none() {
+                self.document.clear_selection();
+                self.instances_dirty = true;
+            }
         }
 
         let colors = style::palette(context.theme());
@@ -701,7 +744,9 @@ impl eframe::App for SolidBuilder {
                 let (rect, response) =
                     ui.allocate_exact_size(available, egui::Sense::click_and_drag());
 
-                let dragging = self.drag_interaction(rect, &response, &device, &queue);
+                // While measuring, dragging only turns the view.
+                let dragging = self.measure.is_none()
+                    && self.drag_interaction(rect, &response, &device, &queue);
 
                 // Orbiting is suppressed while a body or a handle is being
                 // dragged, otherwise the same gesture would move the camera too.
@@ -751,6 +796,7 @@ impl eframe::App for SolidBuilder {
                     settings.background = colors.viewport;
                     settings.grid_color = colors.grid;
                     settings.show_grid = self.show_grid;
+                    settings.display = self.display;
                     scene.render(&device, &queue, width, height, &self.camera);
                 }
                 self.last_draw_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -785,9 +831,18 @@ impl eframe::App for SolidBuilder {
                     );
                 }
 
-                self.paint_handles(ui, rect);
+                if self.measure.is_none() {
+                    self.paint_handles(ui, rect);
+                }
+                self.paint_measure(ui, rect);
 
-                if response.clicked() {
+                if self.measure.is_some() {
+                    if response.clicked()
+                        && let Some(pointer) = response.interact_pointer_pos()
+                    {
+                        self.measure_click(rect, pointer);
+                    }
+                } else if response.clicked() {
                     let shift = context.input(|input| input.modifiers.shift);
                     let picked = response
                         .interact_pointer_pos()
@@ -800,7 +855,9 @@ impl eframe::App for SolidBuilder {
                     self.instances_dirty = true;
                 }
 
-                self.transform_bar(&context, rect);
+                if self.measure.is_none() {
+                    self.transform_bar(&context, rect);
+                }
                 context.request_repaint();
             });
 

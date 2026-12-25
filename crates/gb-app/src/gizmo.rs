@@ -159,13 +159,8 @@ pub fn snapped_translation(base: DVec3, axis: Axis, millimetres: f64, snap: f64)
     base + axis.unit() * stepped
 }
 
-/// Where a screen point hits the world `z = 0` plane, in millimetres.
-///
-/// This is what a drag that starts on a body uses to slide it across the base
-/// plane, the way 3D Builder moves an object. Returns `None` when the ray runs
-/// parallel to the plane, which is the case whenever the camera looks along the
-/// horizon; there is no sensible answer then, so the caller does nothing.
-pub fn ground_point(camera: &Camera, rect: Rect, pointer: Pos2) -> Option<DVec3> {
+/// The ray from the eye through a screen point: origin and direction.
+pub fn ray(camera: &Camera, rect: Rect, pointer: Pos2) -> Option<(DVec3, DVec3)> {
     let inverse = camera
         .view_proj(rect.width() / rect.height().max(1.0))
         .inverse();
@@ -179,8 +174,17 @@ pub fn ground_point(camera: &Camera, rect: Rect, pointer: Pos2) -> Option<DVec3>
 
     let near = unproject(&inverse, ndc_x, ndc_y, 0.0)?;
     let far = unproject(&inverse, ndc_x, ndc_y, 1.0)?;
+    Some((near, (far - near).normalize()))
+}
 
-    let direction = far - near;
+/// Where a screen point hits the world `z = 0` plane, in millimetres.
+///
+/// This is what a drag that starts on a body uses to slide it across the base
+/// plane, the way 3D Builder moves an object. Returns `None` when the ray runs
+/// parallel to the plane, which is the case whenever the camera looks along the
+/// horizon; there is no sensible answer then, so the caller does nothing.
+pub fn ground_point(camera: &Camera, rect: Rect, pointer: Pos2) -> Option<DVec3> {
+    let (near, direction) = ray(camera, rect, pointer)?;
     if direction.z.abs() < 1e-6 {
         return None;
     }

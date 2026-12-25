@@ -976,7 +976,10 @@ mod tests {
         for point in before.positions() {
             let wanted = DVec3::new(2.0 * centre - point.x, point.y, point.z);
             assert!(
-                after.positions().iter().any(|p| (*p - wanted).length() < 1e-6),
+                after
+                    .positions()
+                    .iter()
+                    .any(|p| (*p - wanted).length() < 1e-6),
                 "{wanted} missing"
             );
         }
