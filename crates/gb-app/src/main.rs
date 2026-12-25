@@ -20,12 +20,13 @@ use std::time::Instant;
 use eframe::egui;
 use eframe::wgpu;
 
-use gb_core::{DMat4, DVec3, EntityId, Progress, Unit};
+use gb_core::{DMat4, DVec3, EntityId, Unit};
 use gb_doc::{Body, Document, Snapshot};
 use gb_view::{Camera, Display, DrawInstance, MeshHandle, SceneRenderer};
 
 mod chrome;
 mod drag;
+mod edit;
 mod files;
 mod gizmo;
 mod icons;
@@ -161,6 +162,10 @@ struct SolidBuilder {
     display: Display,
     smooth_shading: bool,
     measure: Option<measure::Measure>,
+    /// The editing tool whose window is open.
+    tool: Option<edit::Tool>,
+    /// A computation running in the background.
+    job: Option<edit::Job>,
 }
 
 impl SolidBuilder {
@@ -207,6 +212,8 @@ impl SolidBuilder {
             display: Display::Solid,
             smooth_shading: true,
             measure: None,
+            tool: None,
+            job: None,
         };
 
         // A coaxial cube and cylinder, so the very first click on "Abziehen"
@@ -244,52 +251,6 @@ impl SolidBuilder {
         self.meshes_dirty = true;
         self.instances_dirty = true;
         self.status = format!("{name} hinzugefügt");
-    }
-
-    fn apply_boolean(&mut self, operation: gb_kernel::Operation) {
-        let selection = self.document.selection().to_vec();
-        if selection.len() != 2 {
-            self.status = "Für eine Boolesche Operation genau zwei Körper wählen".to_owned();
-            return;
-        }
-
-        let operands: Vec<_> = selection
-            .iter()
-            .filter_map(|id| self.document.get(*id))
-            .map(|body| (body.name.clone(), body.world_mesh()))
-            .collect();
-        if operands.len() != 2 {
-            self.status = "Die Auswahl enthält einen nicht mehr vorhandenen Körper".to_owned();
-            return;
-        }
-
-        let name = match operation {
-            gb_kernel::Operation::Union => "Vereinigung",
-            gb_kernel::Operation::Difference => "Differenz",
-            gb_kernel::Operation::Intersection => "Schnitt",
-        };
-
-        match gb_kernel::apply(
-            operation,
-            &operands[0].1,
-            &operands[1].1,
-            &Progress::silent(),
-        ) {
-            Ok(result) => {
-                let triangles = result.triangle_count();
-                self.document.edit(name, |document| {
-                    for id in &selection {
-                        document.remove(*id);
-                    }
-                    let id = document.add(Body::new(name, result));
-                    document.select_only(id);
-                });
-                self.meshes_dirty = true;
-                self.instances_dirty = true;
-                self.status = format!("{name}: {triangles} Dreiecke");
-            }
-            Err(error) => self.status = format!("Fehler: {error}"),
-        }
     }
 
     /// Repairs the selected bodies, or every body when nothing is selected.
@@ -450,6 +411,7 @@ impl SolidBuilder {
                 open.join(", ")
             )
         };
+        self.offer_repair();
     }
 
     /// Uploads geometry and instance data that changed since the last frame.
@@ -611,6 +573,74 @@ impl SolidBuilder {
         }
     }
 
+    fn shortcuts(&mut self, context: &egui::Context) {
+        // Redo is checked first: with Shift held, the plain Cmd+Z pattern must
+        // not swallow the keystroke.
+        let redo_pressed = context.input_mut(|input| {
+            input.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::Z,
+            )
+        });
+        let undo_pressed =
+            context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
+        let command = egui::Modifiers::COMMAND;
+        // As with redo, the shifted variant has to be consumed first.
+        if context
+            .input_mut(|input| input.consume_key(command | egui::Modifiers::SHIFT, egui::Key::S))
+        {
+            self.save_as();
+        } else if context.input_mut(|input| input.consume_key(command, egui::Key::S)) {
+            self.save();
+        }
+        if context.input_mut(|input| input.consume_key(command, egui::Key::O)) {
+            self.open_dialog();
+        }
+
+        // The system turns Ctrl/Cmd+C, X and V into these events. A text field
+        // in use keeps them for itself, as it does with Ctrl/Cmd+A.
+        if !context.egui_wants_keyboard_input() {
+            for event in context.input(|input| input.events.clone()) {
+                match event {
+                    egui::Event::Copy => self.copy_selected(context),
+                    egui::Event::Cut => self.cut_selected(context),
+                    egui::Event::Paste(_) => self.paste_clipboard(),
+                    _ => {}
+                }
+            }
+            if context.input_mut(|input| input.consume_key(command, egui::Key::A)) {
+                self.document.select_all();
+                self.instances_dirty = true;
+            }
+        }
+
+        if redo_pressed {
+            self.redo();
+        } else if undo_pressed {
+            self.undo();
+        }
+
+        let delete_pressed = context.input_mut(|input| {
+            input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
+                || input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
+        });
+        if delete_pressed {
+            self.delete_selected();
+        }
+
+        if context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
+            self.duplicate_selected();
+        }
+
+        if context.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            // Escape leaves the measuring tool before it drops the selection.
+            if self.measure.take().is_none() && self.tool.take().is_none() {
+                self.document.clear_selection();
+                self.instances_dirty = true;
+            }
+        }
+    }
+
     fn settle_selected(&mut self) {
         self.document.edit("Auf den Boden setzen", |document| {
             document.settle_selection()
@@ -650,70 +680,8 @@ impl eframe::App for SolidBuilder {
         let queue = render_state.queue.clone();
         let context = ui.ctx().clone();
 
-        // Redo is checked first: with Shift held, the plain Cmd+Z pattern must
-        // not swallow the keystroke.
-        let redo_pressed = context.input_mut(|input| {
-            input.consume_key(
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::Z,
-            )
-        });
-        let undo_pressed =
-            context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::Z));
-        let command = egui::Modifiers::COMMAND;
-        // As with redo, the shifted variant has to be consumed first.
-        if context
-            .input_mut(|input| input.consume_key(command | egui::Modifiers::SHIFT, egui::Key::S))
-        {
-            self.save_as();
-        } else if context.input_mut(|input| input.consume_key(command, egui::Key::S)) {
-            self.save();
-        }
-        if context.input_mut(|input| input.consume_key(command, egui::Key::O)) {
-            self.open_dialog();
-        }
-
-        // The system turns Ctrl/Cmd+C, X and V into these events. A text field
-        // in use keeps them for itself, as it does with Ctrl/Cmd+A.
-        if !context.egui_wants_keyboard_input() {
-            for event in context.input(|input| input.events.clone()) {
-                match event {
-                    egui::Event::Copy => self.copy_selected(&context),
-                    egui::Event::Cut => self.cut_selected(&context),
-                    egui::Event::Paste(_) => self.paste_clipboard(),
-                    _ => {}
-                }
-            }
-            if context.input_mut(|input| input.consume_key(command, egui::Key::A)) {
-                self.document.select_all();
-                self.instances_dirty = true;
-            }
-        }
-
-        if redo_pressed {
-            self.redo();
-        } else if undo_pressed {
-            self.undo();
-        }
-
-        let delete_pressed = context.input_mut(|input| {
-            input.consume_key(egui::Modifiers::NONE, egui::Key::Delete)
-                || input.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
-        });
-        if delete_pressed {
-            self.delete_selected();
-        }
-
-        if context.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
-            self.duplicate_selected();
-        }
-
-        if context.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            // Escape leaves the measuring tool before it drops the selection.
-            if self.measure.take().is_none() {
-                self.document.clear_selection();
-                self.instances_dirty = true;
-            }
+        if self.job.is_none() {
+            self.shortcuts(&context);
         }
 
         let colors = style::palette(context.theme());
@@ -777,8 +745,10 @@ impl eframe::App for SolidBuilder {
                         .map(|file| file.path().to_path_buf())
                         .collect()
                 });
-                for path in dropped {
-                    self.import(&path);
+                if self.job.is_none() {
+                    for path in dropped {
+                        self.import(&path);
+                    }
                 }
 
                 if self.renderer.is_none() {
@@ -835,6 +805,7 @@ impl eframe::App for SolidBuilder {
                     self.paint_handles(ui, rect);
                 }
                 self.paint_measure(ui, rect);
+                self.paint_tool_plane(ui, rect);
 
                 if self.measure.is_some() {
                     if response.clicked()
@@ -862,6 +833,7 @@ impl eframe::App for SolidBuilder {
             });
 
         self.model_info(&context);
+        self.tool_windows(&context);
         self.window_upkeep(&context);
     }
 }

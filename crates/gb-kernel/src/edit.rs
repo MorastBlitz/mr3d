@@ -109,7 +109,10 @@ pub fn hollow(mesh: &Mesh, wall: f64, progress: &Progress) -> Result<Mesh> {
         }
     };
     progress.check()?;
-    let core = Solid::level_set(&depth, bounds.min, bounds.max, edge, wall)?;
+    // The grid leaves many tiny triangles on flat stretches; dropping those
+    // that change nothing by more than a fraction of a cell costs no accuracy.
+    let core =
+        Solid::level_set(&depth, bounds.min, bounds.max, edge, wall)?.simplify(edge * 0.1)?;
     progress.check()?;
     if core.triangle_count() == 0 {
         return Err(no_room());
@@ -242,14 +245,22 @@ mod tests {
     #[test]
     fn many_bodies_combine() {
         let ten = cube(DVec3::splat(10.0));
-        let row = [ten.clone(), moved(&ten, 5.0, 0.0, 0.0), moved(&ten, 10.0, 0.0, 0.0)];
+        let row = [
+            ten.clone(),
+            moved(&ten, 5.0, 0.0, 0.0),
+            moved(&ten, 10.0, 0.0, 0.0),
+        ];
         let all = combine(Operation::Union, &row, &silent()).expect("union");
         near(volume(&all), 2000.0, 1e-6);
 
         // The others are taken away from the first.
         let rest = combine(
             Operation::Difference,
-            &[ten.clone(), moved(&ten, 8.0, 0.0, 0.0), moved(&ten, -8.0, 0.0, 0.0)],
+            &[
+                ten.clone(),
+                moved(&ten, 8.0, 0.0, 0.0),
+                moved(&ten, -8.0, 0.0, 0.0),
+            ],
             &silent(),
         )
         .expect("difference");
@@ -277,7 +288,11 @@ mod tests {
         let ball = sphere(20.0, 96, 48);
         let rough = simplify(&ball, 0.5).expect("simplify");
         assert!(rough.triangle_count() < ball.triangle_count() / 2);
-        near(volume(&rough), ball.signed_volume(), ball.signed_volume() * 0.08);
+        near(
+            volume(&rough),
+            ball.signed_volume(),
+            ball.signed_volume() * 0.08,
+        );
     }
 
     #[test]
@@ -302,6 +317,8 @@ mod tests {
         // 20³ − 16³ = 3904; the inner corners may be slightly rounded.
         near(volume(&shell), 3904.0, 200.0);
         near(shell.bounds().max.x, 10.0, 1e-9);
+        // The sampling grid must not show up as a flood of triangles.
+        assert!(shell.triangle_count() < 5_000, "{}", shell.triangle_count());
         assert!(hollow(&block, 12.0, &silent()).is_err(), "no room inside");
         assert!(hollow(&block, 0.0, &silent()).is_err());
     }

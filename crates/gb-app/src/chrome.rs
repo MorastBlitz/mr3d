@@ -6,8 +6,10 @@ use eframe::egui::{
     vec2,
 };
 use gb_core::{DVec3, Unit};
+use gb_kernel::Operation;
 use gb_view::Display;
 
+use super::edit::{Keep, Tool};
 use super::icons::Icon;
 use super::{Primitive, SolidBuilder};
 
@@ -242,26 +244,58 @@ impl SolidBuilder {
                 }
             }
             Tab::Edit => {
-                let pair = selected == 2;
+                let several = selected > 1;
                 for (icon, label, operation) in [
-                    (Icon::Union, "Zusammenführen", gb_kernel::Operation::Union),
-                    (
-                        Icon::Intersect,
-                        "Überschneiden",
-                        gb_kernel::Operation::Intersection,
-                    ),
-                    (
-                        Icon::Subtract,
-                        "Subtrahieren",
-                        gb_kernel::Operation::Difference,
-                    ),
+                    (Icon::Union, "Zusammenführen", Operation::Union),
+                    (Icon::Intersect, "Überschneiden", Operation::Intersection),
+                    (Icon::Subtract, "Subtrahieren", Operation::Difference),
                 ] {
-                    if tool(ui, icon, label, label, pair, false).clicked() {
-                        self.apply_boolean(operation);
+                    let response = tool(ui, icon, label, label, several, false);
+                    let response = if operation == Operation::Difference {
+                        response.on_hover_text(
+                            "Vom zuerst gewählten Objekt werden die anderen abgezogen",
+                        )
+                    } else {
+                        response
+                    };
+                    if response.clicked() {
+                        self.combine_selected(ui.ctx(), operation);
                     }
                 }
-                if !pair {
-                    ui.weak("Dafür genau zwei Objekte wählen (Umschalt-Klick).");
+                ui.separator();
+                let any = selected > 0;
+                for (icon, label, settings) in [
+                    (
+                        Icon::Split,
+                        "Aufteilen",
+                        Tool::Split {
+                            tilt: [0.0; 2],
+                            position: 0.0,
+                            keep: Keep::Both,
+                        },
+                    ),
+                    (
+                        Icon::Simplify,
+                        "Vereinfachen",
+                        Tool::Simplify { level: 30.0 },
+                    ),
+                    (
+                        Icon::Soften,
+                        "Glätten",
+                        Tool::Smooth {
+                            strength: 50.0,
+                            keep_edges: false,
+                        },
+                    ),
+                    (Icon::Hollow, "Aushöhlen", Tool::Hollow { wall: 2.0 }),
+                    (Icon::Extrude, "Extrudieren", Tool::Extrude { height: 0.0 }),
+                ] {
+                    if tool(ui, icon, label, label, any, false).clicked() {
+                        self.open_tool(settings);
+                    }
+                }
+                if !any {
+                    ui.weak("Erst ein Objekt wählen.");
                 }
             }
             Tab::View => {
@@ -282,7 +316,16 @@ impl SolidBuilder {
                     }
                 }
                 let name = "Gerundete Flächen glatt darstellen";
-                if tool(ui, Icon::Smooth, "Glätten", name, true, self.smooth_shading).clicked() {
+                if tool(
+                    ui,
+                    Icon::Smooth,
+                    "Glatt darstellen",
+                    name,
+                    true,
+                    self.smooth_shading,
+                )
+                .clicked()
+                {
                     self.smooth_shading = !self.smooth_shading;
                     self.meshes_dirty = true;
                 }

@@ -37,10 +37,12 @@ impl Surface {
     }
 
     fn build(&mut self, start: usize, end: usize) -> usize {
-        let (min, max) = self.triangles[start..end].iter().flatten().fold(
-            (DVec3::MAX, DVec3::MIN),
-            |(min, max), point| (min.min(*point), max.max(*point)),
-        );
+        let (min, max) = self.triangles[start..end]
+            .iter()
+            .flatten()
+            .fold((DVec3::MAX, DVec3::MIN), |(min, max), point| {
+                (min.min(*point), max.max(*point))
+            });
         let index = self.nodes.len();
         self.nodes.push(Node {
             min,

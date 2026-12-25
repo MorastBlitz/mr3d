@@ -460,6 +460,40 @@ impl Document {
         }
     }
 
+    /// Gives a body new geometry in world coordinates. It keeps its identity;
+    /// further meshes become bodies beside it, and without any it is removed.
+    /// Returns the ids that now hold the result.
+    pub fn replace(&mut self, id: EntityId, meshes: Vec<Mesh>) -> Vec<EntityId> {
+        let Some(old) = self.get(id).cloned() else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for mesh in meshes.into_iter().filter(|mesh| !mesh.is_empty()) {
+            // Around its own origin, so the position stays an editable number.
+            let centre = mesh.bounds().center();
+            let mesh = Arc::new(mesh.transformed(DMat4::from_translation(-centre)));
+            let transform = DMat4::from_translation(centre);
+            if ids.is_empty() {
+                if let Some(body) = self.get_mut(id) {
+                    body.mesh = mesh;
+                    body.transform = transform;
+                }
+                ids.push(id);
+            } else {
+                let mut body = old.clone();
+                body.id = EntityId::next();
+                body.name = format!("{} {}", old.name, ids.len() + 1);
+                body.mesh = mesh;
+                body.transform = transform;
+                ids.push(self.add(body));
+            }
+        }
+        if ids.is_empty() {
+            self.remove(id);
+        }
+        ids
+    }
+
     /// Bounds of everything in the document.
     pub fn bounds(&self) -> Aabb {
         self.bodies
@@ -989,5 +1023,32 @@ mod tests {
         let mut rebuilt = body.clone();
         rebuilt.set_placement(body.placement());
         assert!(rebuilt.transform.abs_diff_eq(body.transform, 1e-9));
+    }
+
+    #[test]
+    fn replacing_keeps_identity_and_places_the_new_geometry() {
+        let mut document = Document::new();
+        let mut body = block("a", 10.0);
+        body.group = Some(new_group());
+        let group = body.group;
+        let id = document.add(body);
+        let far = |x: f64| {
+            gb_kernel::cube(DVec3::splat(2.0))
+                .transformed(DMat4::from_translation(DVec3::new(x, 0.0, 0.0)))
+        };
+
+        let ids = document.replace(id, vec![far(5.0), Mesh::empty(), far(9.0)]);
+
+        assert_eq!(ids.len(), 2);
+        assert_eq!(ids[0], id);
+        let first = document.get(id).expect("kept");
+        assert_eq!((first.name.as_str(), first.group), ("a", group));
+        assert!((first.placement().translation.x - 5.0).abs() < 1e-9);
+        let second = document.get(ids[1]).expect("added");
+        assert_eq!((second.name.as_str(), second.group), ("a 2", group));
+        assert!((second.bounds().center().x - 9.0).abs() < 1e-9);
+
+        assert!(document.replace(id, Vec::new()).is_empty());
+        assert!(document.get(id).is_none());
     }
 }

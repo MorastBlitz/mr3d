@@ -162,6 +162,7 @@ impl SolidBuilder {
                 self.replace_document(document, own.then(|| path.to_path_buf()));
                 self.status = format!("{count} Objekt(e) geöffnet: {}", path.display());
                 self.camera.frame(&self.document.bounds());
+                self.offer_repair();
             }
             Err(error) => self.status = format!("Öffnen fehlgeschlagen: {error}"),
         }
