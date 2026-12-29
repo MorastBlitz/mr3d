@@ -11,7 +11,7 @@ use gb_core::{
 use gb_doc::Snapshot;
 use gb_kernel::Operation;
 
-use super::{SolidBuilder, gizmo, style, unit_label};
+use super::{Mr3d, gizmo, style, unit_label};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keep {
@@ -139,7 +139,7 @@ pub(super) fn length_field(ui: &mut egui::Ui, millimetres: &mut f64, unit: Unit)
     }
 }
 
-impl SolidBuilder {
+impl Mr3d {
     fn selected_bounds(&self) -> Option<Aabb> {
         self.document
             .selected_bodies()

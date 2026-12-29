@@ -1,6 +1,6 @@
 [package]
 name = "gb-io"
-description = "Solid Builder import and export: file formats converted into canonical millimetre, Z-up meshes."
+description = "Mr.3D import and export: file formats converted into canonical millimetre, Z-up meshes."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

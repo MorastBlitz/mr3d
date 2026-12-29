@@ -6,7 +6,7 @@ use eframe::egui;
 use gb_doc::{Body, Document};
 use gb_io::threemf::{self, SceneObject};
 
-use super::{SolidBuilder, strings};
+use super::{Mr3d, strings};
 
 /// Title bar text: the project name, a star while there is something unsaved.
 pub fn window_title(project: Option<&Path>, dirty: bool) -> String {
@@ -89,7 +89,7 @@ fn with_extension(path: PathBuf, extension: &str) -> PathBuf {
     }
 }
 
-impl SolidBuilder {
+impl Mr3d {
     pub(super) fn is_dirty(&self) -> bool {
         !self.saved.same_content(&self.document.snapshot())
     }
@@ -284,10 +284,15 @@ impl SolidBuilder {
         let label = super::unit_label(unit);
         let size = size / unit.millimetres_per_unit();
 
-        egui::Window::new("Modellinfo")
+        egui::Window::new("Info")
             .open(&mut self.show_info)
             .resizable(false)
             .collapsible(false)
+            // Below its button, beside the object list.
+            .anchor(
+                egui::Align2::RIGHT_TOP,
+                egui::vec2(-super::OBJECT_LIST_WIDTH - 34.0, 110.0),
+            )
             .show(context, |ui| {
                 ui.label(format!("Objekte: {}", self.document.bodies().len()));
                 ui.label(format!("Dreiecke: {}", self.document.triangle_count()));
@@ -297,6 +302,11 @@ impl SolidBuilder {
                 ));
                 ui.label(format!("Volumen: {:.2} cm³", volume / 1000.0));
                 ui.label(format!("Nicht geschlossene Objekte: {open}"));
+                ui.separator();
+                ui.label(format!("{} {}", strings::TITLE, env!("CARGO_PKG_VERSION")));
+                ui.hyperlink_to("Projekt auf GitHub", env!("CARGO_PKG_REPOSITORY"))
+                    .on_hover_text(env!("CARGO_PKG_REPOSITORY"));
+                ui.weak("Freie Software, Lizenz MIT oder Apache 2.0");
             });
     }
 }
@@ -312,10 +322,10 @@ mod tests {
 
     #[test]
     fn the_title_names_the_project_and_marks_unsaved_changes() {
-        assert_eq!(window_title(None, false), "Unbenannt – Solid Builder");
+        assert_eq!(window_title(None, false), "Unbenannt – Mr.3D");
         assert_eq!(
             window_title(Some(Path::new("Ordner/Haus.3mf")), true),
-            "Haus.3mf* – Solid Builder"
+            "Haus.3mf* – Mr.3D"
         );
     }
 

@@ -15,7 +15,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
-authors = ["Solid Builder contributors"]
+authors = ["Mr.3D contributors"]
+# Also the address shown in the program's info window.
+repository = "https://github.com/MorastBlitz/mr3d"
 
 [profile.release]
 # Geometry kernels are hot, thin-LTO across crate boundaries pays for itself and

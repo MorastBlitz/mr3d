@@ -18,7 +18,9 @@ use zip::write::SimpleFileOptions;
 
 /// Marks a file as written by this application, so it can be reopened with
 /// each object's mesh and placement kept apart.
-const APPLICATION: &str = "Solid Builder";
+const APPLICATION: &str = "Mr.3D";
+/// The name before the program was renamed; projects saved then stay ours.
+const FORMER_APPLICATION: &str = "Solid Builder";
 
 /// One placed object from the build list.
 #[derive(Debug)]
@@ -430,7 +432,9 @@ fn parse_model(xml: &str) -> Result<Model> {
             }
             Ok(Event::Text(text)) if inside_application => {
                 let content: &[u8] = &text;
-                model.own = content == APPLICATION.as_bytes();
+                model.own = [APPLICATION, FORMER_APPLICATION]
+                    .iter()
+                    .any(|name| content == name.as_bytes());
             }
             Ok(Event::End(element)) => {
                 inside_application = false;
@@ -683,6 +687,27 @@ mod tests {
             written[1].mesh.triangles()
         );
         assert!(scene.objects[1].transform.abs_diff_eq(moved, 1e-9));
+    }
+
+    /// The program used to be called "Solid Builder"; those projects must not
+    /// turn into foreign files.
+    #[test]
+    fn a_project_saved_under_the_former_name_is_still_ours() {
+        let xml = model(
+            "millimeter",
+            TRIANGLE_OBJECT,
+            r#"<item objectid="1" transform="1 0 0 0 1 0 0 0 1 0 0 2" sb:group="7"/>"#,
+        );
+        let xml = xml.replacen(
+            "<resources>",
+            "<metadata name=\"Application\">Solid Builder</metadata><resources>",
+            1,
+        );
+        let scene = read_scene(&archive(&xml)).expect("read");
+
+        assert!(scene.own);
+        assert_eq!(scene.objects[0].group, Some(7));
+        assert_eq!(scene.objects[0].transform.w_axis.z, 2.0);
     }
 
     #[test]

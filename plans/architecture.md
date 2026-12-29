@@ -1,4 +1,4 @@
-# Solid Builder — Architecture & Phase Plan
+# Mr.3D — Architecture & Phase Plan
 
 A cross-platform (Windows, Linux, macOS) reconstruction of Microsoft 3D Builder:
 a consumer-faced **solid modeller** for triangle meshes with CSG, repair, surface
@@ -70,7 +70,7 @@ graph TD
 │   ├── gb-text/               # fonts -> contours -> meshes -> emboss
 │   ├── gb-print/              # print preparation and checks
 │   ├── gb-plugin/             # wasm plugin host
-│   └── gb-app/                # binary: solid-builder
+│   └── gb-app/                # binary: mr3d
 ├── assets/                    # icons, profiles, test meshes
 ├── plans/
 └── .github/workflows/         # 3-OS matrix

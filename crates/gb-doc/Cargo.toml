@@ -1,6 +1,6 @@
 [package]
 name = "gb-doc"
-description = "Solid Builder document model: bodies, transforms and selection, independent of any UI or GPU."
+description = "Mr.3D document model: bodies, transforms and selection, independent of any UI or GPU."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds "Solid Builder.app" for macOS.
+# Builds "Mr.3D.app" for macOS.
 #
 # The bundle is what makes the program double-clickable: without it, macOS has no
 # window title, no icon and no Dock identity to show.
@@ -7,8 +7,12 @@ set -eu
 
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
-APP="$ROOT/dist/Solid Builder.app"
-BIN_NAME="solid-builder"
+APP="$ROOT/dist/Mr.3D.app"
+BIN_NAME="mr3d"
+
+# Error messages in the program name source files; without this they would carry
+# the home folder of whoever built it.
+export RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=$ROOT=mr3d"
 
 echo "==> Release-Build"
 cargo build --release -p gb-app
@@ -41,23 +45,29 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$TARGET_DIR/release/$BIN_NAME" "$APP/Contents/MacOS/$BIN_NAME"
 cp "$ROOT/dist/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
+# Debug entries also point into the home folder; the function names stay.
+strip -S "$APP/Contents/MacOS/$BIN_NAME"
+
+echo "==> Lizenzen sammeln"
+python3 "$ROOT/dist/third_party_licenses.py" "$APP/Contents/Resources/Licenses"
+
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Solid Builder</string>
+    <string>Mr.3D</string>
     <key>CFBundleDisplayName</key>
-    <string>Solid Builder</string>
+    <string>Mr.3D</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.solidbuilder.app</string>
+    <string>dev.mr3d.app</string>
     <key>CFBundleVersion</key>
     <string>0.1.0</string>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleExecutable</key>
-    <string>solid-builder</string>
+    <string>mr3d</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleIconFile</key>
@@ -72,7 +82,14 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+# Ad hoc, without a developer certificate: enough for macOS to accept the bundle
+# as undamaged, but a downloaded copy still has to be allowed by hand.
+echo "==> Signieren"
+xattr -cr "$APP"
+codesign --force --sign - "$APP"
+
 echo "==> Prüfen"
+codesign --verify --strict "$APP"
 plutil -lint "$APP/Contents/Info.plist"
 test -x "$APP/Contents/MacOS/$BIN_NAME"
 echo "Fertig: $APP"

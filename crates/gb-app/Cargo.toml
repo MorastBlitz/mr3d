@@ -1,14 +1,15 @@
 [package]
 name = "gb-app"
-description = "Solid Builder desktop application: the window that ties kernel, document and viewport together."
+description = "Mr.3D desktop application: the window that ties kernel, document and viewport together."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 authors.workspace = true
 
 [[bin]]
-name = "solid-builder"
+name = "mr3d"
 path = "src/main.rs"
 
 [dependencies]
@@ -20,6 +21,8 @@ gb-view = { path = "../gb-view" }
 eframe = { version = "0.37", default-features = false, features = [
     "wgpu",
     "default_fonts",
+    # Without it a click on a link does nothing.
+    "links",
 ] }
 # Only for the offscreen `--screenshot` self-check, which blocks on the GPU.
 pollster = "1.0"

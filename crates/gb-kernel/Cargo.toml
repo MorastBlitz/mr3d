@@ -1,6 +1,6 @@
 [package]
 name = "gb-kernel"
-description = "Solid Builder geometry kernel: parametric primitives and validated CSG operators."
+description = "Mr.3D geometry kernel: parametric primitives and validated CSG operators."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

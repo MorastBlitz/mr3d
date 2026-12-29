@@ -10,7 +10,7 @@ $env:Path = (@(
 ) -join ';').Replace('"', '')
 
 # Keep build output on the local disk; the sources may live on a network share.
-$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\solid-builder\target"
+$env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\mr3d\target"
 
 cargo @args
 exit $LASTEXITCODE

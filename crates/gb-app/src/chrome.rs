@@ -11,7 +11,7 @@ use gb_view::Display;
 
 use super::edit::{Keep, Tool};
 use super::icons::Icon;
-use super::{Primitive, SolidBuilder};
+use super::{Mr3d, Primitive};
 
 /// The tool groups in the header.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -90,7 +90,7 @@ fn tool(ui: &mut Ui, icon: Icon, label: &str, name: &str, enabled: bool, on: boo
     }
 }
 
-impl SolidBuilder {
+impl Mr3d {
     /// File actions, tabs and history in one row, the tools of the tab below.
     pub(super) fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
@@ -124,7 +124,7 @@ impl SolidBuilder {
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if tool(ui, Icon::Info, "", "Modellinfo", true, self.show_info).clicked() {
+                if tool(ui, Icon::Info, "", "Info", true, self.show_info).clicked() {
                     self.show_info = !self.show_info;
                 }
                 let redo = self.document.can_redo();

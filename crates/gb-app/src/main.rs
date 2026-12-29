@@ -1,4 +1,4 @@
-//! Solid Builder: the application shell.
+//! Mr.3D: the application shell.
 //!
 //! It owns no geometry algorithms of its own. Its whole job is to wire the four
 //! layers together and to turn mouse input into document edits:
@@ -46,7 +46,7 @@ const COPY_OFFSET_MM: f64 = 10.0;
 
 /// Strings shared between modules.
 mod strings {
-    pub const TITLE: &str = "Solid Builder";
+    pub const TITLE: &str = "Mr.3D";
     #[cfg(target_os = "macos")]
     pub const HINT: &str = "Klick: auswählen · Körper ziehen: verschieben · Ecke ziehen: skalieren · leere Fläche ziehen: drehen · Rechts/Mitte: schwenken · Rad: zoomen · ⌥: ohne Einrasten ziehen · ⌫ löschen · ⌘D duplizieren · ⌘C, X, V · ⌘A alles wählen";
     #[cfg(not(target_os = "macos"))]
@@ -98,13 +98,22 @@ impl Primitive {
     }
 }
 
+/// Without an answer here eframe shows its own logo.
+fn window_icon() -> egui::IconData {
+    // On macOS the empty icon means "keep the one from the app bundle".
+    if cfg!(target_os = "macos") {
+        return egui::IconData::default();
+    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(position) = args.iter().position(|argument| argument == "--screenshot") {
         let path = args
             .get(position + 1)
             .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("solid-builder-screenshot.bmp"));
+            .unwrap_or_else(|| PathBuf::from("mr3d-screenshot.bmp"));
         return match render_screenshot(&path) {
             Ok(summary) => {
                 println!("{summary}");
@@ -122,18 +131,19 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([880.0, 560.0])
-            .with_title(strings::TITLE),
+            .with_title(strings::TITLE)
+            .with_icon(window_icon()),
         ..Default::default()
     };
 
     eframe::run_native(
-        "solid-builder",
+        "mr3d",
         options,
-        Box::new(|creation_context| Ok(Box::new(SolidBuilder::new(creation_context)))),
+        Box::new(|creation_context| Ok(Box::new(Mr3d::new(creation_context)))),
     )
 }
 
-struct SolidBuilder {
+struct Mr3d {
     document: Document,
     renderer: Option<SceneRenderer>,
     /// GPU handles, parallel to `document.bodies()`.
@@ -184,16 +194,16 @@ struct SolidBuilder {
     reflections: bool,
 }
 
-impl SolidBuilder {
+impl Mr3d {
     fn new(creation_context: &eframe::CreationContext<'_>) -> Self {
         assert!(
             creation_context.wgpu_render_state.is_some(),
-            "Solid Builder requires the wgpu backend"
+            "Mr.3D requires the wgpu backend"
         );
 
         style::apply(&creation_context.egui_ctx);
         // Follows the system; the variable exists to check both looks.
-        match std::env::var("SOLID_BUILDER_THEME").as_deref() {
+        match std::env::var("MR3D_THEME").as_deref() {
             Ok("light") => creation_context.egui_ctx.set_theme(egui::Theme::Light),
             Ok("dark") => creation_context.egui_ctx.set_theme(egui::Theme::Dark),
             _ => {}
@@ -513,7 +523,7 @@ impl SolidBuilder {
     }
 }
 
-impl SolidBuilder {
+impl Mr3d {
     /// Which body sits under `pointer`, if any.
     ///
     /// The id buffer is already rendered by the draw pass, so this is a
@@ -575,7 +585,7 @@ impl SolidBuilder {
             return;
         }
         // The system only reports "paste" when its clipboard holds something.
-        context.copy_text(format!("Solid Builder: {} Objekt(e)", bodies.len()));
+        context.copy_text(format!("Mr.3D: {} Objekt(e)", bodies.len()));
         self.status = format!("Kopiert: {} Objekt(e)", bodies.len());
         self.clipboard = bodies;
     }
@@ -698,7 +708,7 @@ impl SolidBuilder {
     }
 }
 
-impl eframe::App for SolidBuilder {
+impl eframe::App for Mr3d {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let Some(render_state) = frame.wgpu_render_state() else {
             return;
@@ -1108,4 +1118,15 @@ fn write_bmp(
     }
 
     std::fs::write(path, out)
+}
+
+#[cfg(test)]
+mod tests {
+    /// A broken file would silently leave Windows without an icon.
+    #[test]
+    fn the_built_in_icon_can_be_read() {
+        let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+            .expect("the icon is a PNG");
+        assert_eq!((icon.width, icon.height), (256, 256));
+    }
 }

@@ -4,7 +4,7 @@ use eframe::egui;
 use gb_core::{DVec3, Mesh};
 use gb_doc::Snapshot;
 
-use super::{SolidBuilder, gizmo, style};
+use super::{Mr3d, gizmo, style};
 
 /// How far, in points on screen, a click may jump to a corner or edge.
 const REACH_POINTS: f64 = 10.0;
@@ -15,7 +15,7 @@ pub(super) struct Measure {
     taken: Snapshot,
 }
 
-impl SolidBuilder {
+impl Mr3d {
     pub(super) fn toggle_measure(&mut self) {
         self.measure = match self.measure {
             Some(_) => None,

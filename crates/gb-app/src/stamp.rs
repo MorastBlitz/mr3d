@@ -11,7 +11,7 @@ use gb_kernel::{Emboss, Face, Projection, Shape, Snapped};
 use gb_view::Camera;
 
 use super::edit::length_field;
-use super::{SolidBuilder, gizmo, style};
+use super::{Mr3d, gizmo, style};
 
 /// Pictures are reduced to this many pixels along the longer side.
 const PICTURE_PIXELS: u32 = 256;
@@ -132,7 +132,7 @@ fn swatch(ui: &mut egui::Ui, shape: Shape, chosen: bool) -> bool {
     response.clicked()
 }
 
-impl SolidBuilder {
+impl Mr3d {
     /// Opens the emboss tool for the first selected body.
     pub(super) fn open_stamp(&mut self) {
         let Some(body) = self

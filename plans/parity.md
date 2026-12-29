@@ -1,4 +1,4 @@
-# Feature parity audit: Solid Builder vs. Microsoft 3D Builder
+# Feature parity audit: Mr.3D vs. Microsoft 3D Builder
 
 Scope of this audit: the macOS build, used offline. Every row was checked against
 the source, not against intentions.
@@ -125,7 +125,7 @@ primitives.
 
 | Capability | Here | Notes |
 |---|---|---|
-| macOS | **Yes** | `dist/make-bundle.sh` produces `Solid Builder.app` with icon and `Info.plist` |
+| macOS | **Yes** | `dist/make-bundle.sh` produces `Mr.3D.app` with icon and `Info.plist` |
 | Windows, Linux | **No** | Deferred by request; the code has no macOS-only dependency except the bundle script |
 
 ---

@@ -10,7 +10,7 @@ use gb_doc::snap::{Face, flat_faces, snap};
 
 use super::chrome::Mode;
 use super::gizmo::{self, Axis, ScreenGizmo};
-use super::{SolidBuilder, style};
+use super::{Mr3d, style};
 
 /// Grid for moving, in millimetres.
 const MOVE_STEP: f64 = 1.0;
@@ -85,7 +85,7 @@ fn largest_faces(mut faces: Vec<Face>) -> Vec<Face> {
     faces
 }
 
-impl SolidBuilder {
+impl Mr3d {
     fn selection_bounds(&self) -> Option<Aabb> {
         self.document
             .selected_bodies()

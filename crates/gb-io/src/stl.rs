@@ -88,7 +88,7 @@ pub fn write_binary(mesh: &Mesh) -> Vec<u8> {
 
     // Header: a short, human readable name followed by zero padding.
     let mut header = [0u8; 80];
-    let name = b"Solid Builder";
+    let name = b"Mr.3D";
     header[..name.len()].copy_from_slice(name);
     out.extend_from_slice(&header);
 

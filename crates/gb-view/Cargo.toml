@@ -1,6 +1,6 @@
 [package]
 name = "gb-view"
-description = "Solid Builder viewport: wgpu scene renderer, camera and grid, rendering into an offscreen texture."
+description = "Mr.3D viewport: wgpu scene renderer, camera and grid, rendering into an offscreen texture."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

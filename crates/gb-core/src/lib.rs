@@ -1,4 +1,4 @@
-//! Shared primitives for every layer of Solid Builder.
+//! Shared primitives for every layer of Mr.3D.
 //!
 //! Rules this crate obeys, because the rest of the project depends on them:
 //!

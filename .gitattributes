@@ -1,0 +1,5 @@
+# The same line endings everywhere, also when the files are edited on Windows.
+* text=auto eol=lf
+*.icns binary
+*.jpg binary
+*.png binary
