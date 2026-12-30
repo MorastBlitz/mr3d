@@ -23,6 +23,10 @@ eframe = { version = "0.37", default-features = false, features = [
     "default_fonts",
     # Without it a click on a link does nothing.
     "links",
+    # The window systems on Linux; winit does not compile there without one.
+    # They have no effect on macOS and Windows.
+    "wayland",
+    "x11",
 ] }
 # Only for the offscreen `--screenshot` self-check, which blocks on the GPU.
 pollster = "1.0"
